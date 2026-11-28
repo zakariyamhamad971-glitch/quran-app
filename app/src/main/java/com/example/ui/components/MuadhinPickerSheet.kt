@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -78,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.prayer.AdhanRecordingItem
 import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.prayer.KiwifuAdhanParser
@@ -104,18 +109,20 @@ fun MuadhinPickerSheet(
   onSelectForAllPrayers: (group: MuezzinGroup, recording: AdhanRecordingItem) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  BackHandler(onBack = onDismiss)
+  var searchQuery by remember { mutableStateOf("") }
+  BackHandler(enabled = searchQuery.isNotEmpty()) {
+    searchQuery = ""
+  }
+  BackHandler(enabled = searchQuery.isEmpty(), onBack = onDismiss)
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
   var groups by remember { mutableStateOf<List<MuezzinGroup>>(emptyList()) }
   var countries by remember { mutableStateOf<List<String>>(emptyList()) }
   var isLoadingCatalog by remember { mutableStateOf(true) }
   var statusMessage by remember { mutableStateOf<String?>(null) }
 
-  var searchQuery by remember { mutableStateOf("") }
   var selectedCountry by remember { mutableStateOf<String?>(null) } // null = All
   var onlyDownloaded by remember { mutableStateOf(false) }
 
@@ -403,17 +410,22 @@ fun MuadhinPickerSheet(
     }
   }
 
-  ModalBottomSheet(
+  Dialog(
     onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
+    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
   ) {
-    Column(
+    Surface(
       modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp)
-        .padding(bottom = 20.dp),
+        .fillMaxSize()
+        .wrapContentWidth(Alignment.CenterHorizontally)
+        .widthIn(max = 900.dp),
+      color = MaterialTheme.colorScheme.surface,
     ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(horizontal = 20.dp, vertical = 16.dp),
+      ) {
       // Header
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -757,7 +769,7 @@ fun MuadhinPickerSheet(
         LazyColumn(
           modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 460.dp),
+            .weight(1f),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(filteredGroups, key = { it.id }) { group ->
@@ -789,6 +801,7 @@ fun MuadhinPickerSheet(
       }
     }
   }
+}
 }
 
 @Composable

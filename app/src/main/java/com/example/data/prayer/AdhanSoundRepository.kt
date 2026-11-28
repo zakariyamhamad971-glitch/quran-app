@@ -344,6 +344,15 @@ object KiwifuAdhanParser {
   ): String {
     val normAr = parsed.normalizedArabicKey
     if (!normAr.isNullOrBlank()) {
+      if (normAr.contains("مصطفى") || normAr.contains("اسماعيل")) {
+        return "ar:مصطفى اسماعيل"
+      }
+      if (normAr.contains("نصر الدين طوبار")) {
+        return "ar:نصر الدين طوبار"
+      }
+      if (normAr.contains("نقشبند") || normAr.contains("النقشبندي")) {
+        return "ar:النقشبندي"
+      }
       // Collapse known repository variants of Mishary Alafasy that both appear in Arabic
       if (normAr == "مشاري العفاسي" || normAr == "مشاري راشد العفاسي") {
         return "ar:مشاري راشد العفاسي"
