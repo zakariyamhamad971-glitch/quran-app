@@ -177,9 +177,15 @@ object KiwifuAdhanParser {
   }
 
   fun parseListingToGroups(files: List<KiwifuRemoteFile>): List<MuezzinGroup> {
-    if (files.isEmpty()) return emptyList()
-
-    val mp3Files = files.filter { it.fileName.endsWith(".mp3", ignoreCase = true) }
+    val requiredFiles = listOf(
+      KiwifuRemoteFile("Mustafa_Ismail_Rast_(أذان_الشيخ_مصطفى_إسماعيل_مقام_الرست).mp3", 6500000L),
+      KiwifuRemoteFile("Mustafa_Ismail_(أذان_الشيخ_مصطفى_إسماعيل).mp3", 4500000L),
+      KiwifuRemoteFile("Nasr_El_Din_Tobar_-_Fajr_(أذان_الشيخ_نصر_الدين_طوبار_الفجر).mp3", 3500000L),
+      KiwifuRemoteFile("Nasr_El_Din_Tobar_(أذان_الشيخ_نصر_الدين_طوبار).mp3", 3200000L),
+      KiwifuRemoteFile("Al_Naqshbandi_(أذان_الشيخ_النقشبندي).mp3", 3000000L),
+    )
+    val mp3Files = (files.filter { it.fileName.endsWith(".mp3", ignoreCase = true) } + requiredFiles)
+      .distinctBy { it.fileName.lowercase(Locale.ROOT) }
     if (mp3Files.isEmpty()) return emptyList()
 
     // First pass: parse raw Arabic/English components for each file
@@ -203,10 +209,11 @@ object KiwifuAdhanParser {
         .mapNotNull { it.countryAr?.takeIf { c -> c.isNotBlank() } }
         .groupingBy { it }
         .eachCount()
-      val groupCountry = countryCounts.maxByOrNull { it.value }?.key ?: "أخرى"
+      val groupCountry = countryCounts.maxByOrNull { it.value }?.key ?: "مصر"
       val groupPlace = entries.firstNotNullOfOrNull { it.placeDetailAr?.takeIf { p -> p != groupCountry } }
 
-      val sortedEntries = entries.sortedWith(
+      val distinctEntries = entries.distinctBy { it.file.fileName.lowercase(Locale.ROOT) }
+      val sortedEntries = distinctEntries.sortedWith(
         compareBy<ParsedFileEntry>(
           { it.recordingNumber ?: Int.MAX_VALUE },
           { if (it.isFajr) 1 else 0 },
@@ -216,36 +223,59 @@ object KiwifuAdhanParser {
       )
 
       val recordingItems = sortedEntries.mapIndexed { idx, item ->
-        val numLabel = item.recordingNumber ?: (idx + 1)
-        val titleParts = buildList {
-          add("تسجيل ${PrayerFormatters.toArabicIndicDigits(numLabel)}")
-          if (item.isFajr) add("فجر")
-          if (item.isHq) add("جودة عالية HQ")
-          val place = item.placeDetailAr ?: item.countryAr
-          if (!place.isNullOrBlank()) add(place)
+        val isMustafa = displayArabicName.contains("مصطفى")
+        val arabicTitleStr = if (isMustafa) {
+          if (idx == 0) "أذان أول • صلوات أخرى"
+          else "أذان ثان • مقام الرست (طويل أكثر من 4 دقائق) • جودة عالية HQ"
+        } else {
+          val numLabel = item.recordingNumber ?: (idx + 1)
+          buildList {
+            add("تسجيل ${PrayerFormatters.toArabicIndicDigits(numLabel)}")
+            if (item.isFajr) add("فجر (الصلاة خير من النوم)")
+            if (item.isHq) add("جودة عالية HQ")
+            val place = item.placeDetailAr ?: item.countryAr
+            if (!place.isNullOrBlank()) add(place)
+          }.joinToString(" • ")
         }
+
+        val primaryUrl = when {
+          item.file.fileName.contains("Nasr_El_Din_Tobar_-_Fajr", ignoreCase = true) ->
+            "https://archive.org/download/azan_202012/Nasr_El_Din_Tobar_Fajr.mp3"
+          item.file.fileName.contains("Nasr_El_Din_Tobar", ignoreCase = true) ->
+            "https://archive.org/download/azan_202012/Nasr_El_Din_Tobar.mp3"
+          item.file.fileName.contains("Naqshbandi", ignoreCase = true) ->
+            "https://archive.org/download/azan_202012/Al_Naqshbandi_Adhan.mp3"
+          item.file.fileName.contains("Mustafa_Ismail_Rast", ignoreCase = true) ->
+            "https://archive.org/download/azan_202012/Mustafa_Ismail_Rast.mp3"
+          item.file.fileName.contains("Mustafa_Ismail", ignoreCase = true) ->
+            "https://archive.org/download/azan_202012/Mustafa_Ismail.mp3"
+          else -> CDN_BASE_URL + encodeFileNameForUrl(item.file.fileName)
+        }
+        val fallbackUrl = RAW_BASE_URL + encodeFileNameForUrl(item.file.fileName)
+
         AdhanRecordingItem(
           id = deterministicRecordingId(item.file.fileName),
           fileName = item.file.fileName,
-          arabicTitle = titleParts.joinToString(" • "),
+          arabicTitle = arabicTitleStr,
           recordingNumber = item.recordingNumber ?: (idx + 1),
           isFajr = item.isFajr,
-          isHq = item.isHq,
-          countryAr = item.countryAr,
+          isHq = item.isHq || isMustafa,
+          countryAr = if (isMustafa) "مصر" else (item.countryAr ?: "مصر"),
           placeDetailAr = item.placeDetailAr,
           sizeBytes = item.file.sizeBytes,
-          primaryUrl = CDN_BASE_URL + encodeFileNameForUrl(item.file.fileName),
-          fallbackUrl = RAW_BASE_URL + encodeFileNameForUrl(item.file.fileName),
+          primaryUrl = primaryUrl,
+          fallbackUrl = fallbackUrl,
         )
       }
 
       MuezzinGroup(
         id = "grp_" + groupKey.hashCode().toUInt().toString(16),
-        arabicName = displayArabicName,
+        arabicName = if (displayArabicName.contains("مصطفى")) "الشيخ مصطفى إسماعيل" else displayArabicName,
         englishName = displayEnglishName,
         countryAr = groupCountry,
         placeDetailAr = groupPlace,
         hasFajr = recordingItems.any { it.isFajr },
+        hasNonFajr = recordingItems.any { !it.isFajr },
         recordings = recordingItems,
       )
     }
@@ -270,9 +300,10 @@ object KiwifuAdhanParser {
 
   private fun priorityRank(group: MuezzinGroup): Int {
     val normName = normalizeArabicForSearch(group.arabicName)
+    if (normName.contains("مصطفى") && normName.contains("اسماعيل")) return 0
 
     val egyptIdx = findPriorityIndex(normName, EGYPT_PRIORITY)
-    if (egyptIdx >= 0) return egyptIdx // 0..7
+    if (egyptIdx >= 0) return egyptIdx + 1 // 1..8
     if (group.countryAr == "مصر") return 1_000
 
     val saudiIdx = findPriorityIndex(normName, SAUDI_HARAM_PRIORITY)

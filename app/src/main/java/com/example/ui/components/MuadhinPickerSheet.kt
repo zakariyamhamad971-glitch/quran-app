@@ -863,18 +863,21 @@ private fun MuezzinGroupCard(
                 modifier = Modifier.size(18.dp),
               )
             }
-            if (group.hasFajr) {
-              Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-              ) {
-                Text(
-                  text = "فجر",
-                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-              }
+            val badgeText = when {
+              group.hasFajr && group.hasNonFajr -> "فجر وصلوات أخرى"
+              group.hasFajr -> "فجر"
+              else -> "صلوات أخرى"
+            }
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+              Text(
+                text = badgeText,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
             }
           }
 

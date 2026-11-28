@@ -243,6 +243,7 @@ data class MuezzinGroup(
   val countryAr: String,
   val placeDetailAr: String?,
   val hasFajr: Boolean,
+  val hasNonFajr: Boolean,
   val recordings: List<AdhanRecordingItem>,
 )
 
