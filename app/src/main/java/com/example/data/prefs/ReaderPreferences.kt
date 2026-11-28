@@ -57,6 +57,7 @@ data class PersistedReaderState(
   val lastPage: Int = 1,
   val bookmarks: List<Int> = emptyList(),
   val ayahBookmarks: List<AyahBookmark> = emptyList(),
+  val recentPages: List<Int> = emptyList(),
   val mushafEdition: MushafEdition = MushafEdition.MADINAH_1421,
   val isDarkMode: Boolean = false,
   val backgroundTheme: BackgroundTheme = BackgroundTheme.WHITE,
@@ -125,6 +126,7 @@ class ReaderPreferences(private val context: Context) {
     val ADHAN_BACKGROUND_LABEL = stringPreferencesKey("adhan_background_label")
     val ADHAN_PER_PRAYER_CONFIG_JSON = stringPreferencesKey("adhan_per_prayer_config_json")
     val ADHAN_IQAMA_CONFIG_JSON = stringPreferencesKey("adhan_iqama_config_json")
+    val RECENT_PAGES = stringPreferencesKey("recent_pages_json")
   }
 
   data class PersistedPrayerPreferences(
@@ -231,7 +233,31 @@ class ReaderPreferences(private val context: Context) {
       globalFontSizes = decodeGlobalFontSizes(prefs[Keys.GLOBAL_FONT_SIZES]),
       checkedTafsirEditionIds = prefs[Keys.CHECKED_TAFSIR_EDITION_IDS].orEmpty(),
       reciterPreferredMoshafIds = decodeReciterPreferredMoshafs(prefs[Keys.RECITER_PREFERRED_MOSHAF_JSON]),
+      recentPages = decodeRecentPages(prefs[Keys.RECENT_PAGES]),
     )
+  }
+
+  private fun decodeRecentPages(raw: String?): List<Int> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      (0 until arr.length()).mapNotNull { i ->
+        arr.optInt(i, -1).takeIf { it in 1..604 }
+      }.distinct().take(8)
+    }.getOrDefault(emptyList())
+  }
+
+  suspend fun saveRecentPage(page: Int) {
+    val clamped = page.coerceIn(1, 604)
+    context.dataStore.edit { prefs ->
+      val current = decodeRecentPages(prefs[Keys.RECENT_PAGES]).toMutableList()
+      current.remove(clamped)
+      current.add(0, clamped)
+      val trimmed = current.take(8)
+      val arr = JSONArray()
+      for (p in trimmed) arr.put(p)
+      prefs[Keys.RECENT_PAGES] = arr.toString()
+    }
   }
 
   private fun decodeGlobalFontSizes(raw: String?): Map<String, CachedGlobalFontSizes> {

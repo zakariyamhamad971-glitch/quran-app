@@ -145,6 +145,7 @@ data class ReaderUiState(
   val pdfManifestError: String? = null,
   val tajweedRenderPathLabel: String = TajweedRenderPath.QCF_V4_COLR.displayAr,
   val androidApiLevelText: String = "API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})",
+  val recentPages: List<Int> = emptyList(),
 )
 
 @Immutable
@@ -613,6 +614,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           pageViewMode = saved.pageViewMode,
           bookmarks = saved.bookmarks,
           ayahBookmarks = saved.ayahBookmarks,
+          recentPages = saved.recentPages,
           activeMushafIsPdf = saved.activeMushafIsPdf,
           activePdfMushafId = saved.activePdfMushafId,
           pdfMushafs = cachedManifest,
@@ -653,6 +655,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
               bookmarks = pref.bookmarks,
               ayahBookmarks = pref.ayahBookmarks,
+              recentPages = pref.recentPages,
               isDarkMode = pref.isDarkMode,
               backgroundTheme = pref.backgroundTheme,
               pageViewMode = pref.pageViewMode,

@@ -59,6 +59,8 @@ object KiwifuAdhanParser {
 
   private val EGYPT_PRIORITY = listOf(
     "مصطفى اسماعيل",
+    "نصر الدين طوبار",
+    "النقشبندي",
     "محمد صديق المنشاوي",
     "محمود خليل الحصري",
     "محمد محمود الطبلاوي",
