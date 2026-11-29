@@ -98,6 +98,7 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     if (granted && (latestPrefs.settings.location == null || latestPrefs.settings.location?.isManual == true)) {
       refreshCoarseLocation()
     }
+    refreshAlarmsAndNotification()
   }
 
   private fun observeTestPlayback() {
