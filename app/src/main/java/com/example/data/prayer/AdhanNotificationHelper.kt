@@ -200,8 +200,15 @@ object AdhanNotificationHelper {
   ) {
     ensureChannels(context)
     val nm = context.getSystemService(NotificationManager::class.java) ?: return
-    val location = settings.location
-    if (!adhanSettings.persistentCountdownEnabled || location == null || !canPostNotifications(context)) {
+    val location = settings.location ?: SavedPrayerLocation(
+      latitude = 30.0444,
+      longitude = 31.2357,
+      displayName = "القاهرة",
+      countryCode = "EG",
+      timeZoneId = java.util.TimeZone.getDefault().id,
+      isManual = false,
+    )
+    if (!adhanSettings.persistentCountdownEnabled || !canPostNotifications(context)) {
       nm.cancel(NOTIFICATION_ID_PRAYER_COUNTDOWN)
       return
     }

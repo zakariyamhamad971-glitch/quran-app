@@ -120,7 +120,17 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
         rebuildUiSnapshot(persisted)
 
         val loc = persisted.settings.location
-        if (loc == null && locationHelper.hasLocationPermission()) {
+        if (loc == null) {
+          val defaultLoc = SavedPrayerLocation(
+            latitude = 30.0444,
+            longitude = 31.2357,
+            displayName = "القاهرة",
+            countryCode = "EG",
+            timeZoneId = TimeZone.getDefault().id,
+            isManual = false,
+          )
+          preferences.savePrayerLocation(defaultLoc)
+        } else if (loc == null && locationHelper.hasLocationPermission()) {
           refreshCoarseLocation()
         } else if (loc != null && needsScheduleRefresh(persisted.settings, inMemorySchedule)) {
           recomputeAndCache30Days(persisted.settings)

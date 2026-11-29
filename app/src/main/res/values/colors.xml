@@ -7,7 +7,7 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="prayer_notif_gold">#FF9A7413</color>
+    <color name="prayer_notif_gold">#FFFFB300</color>
     <color name="prayer_notif_text_primary">#FF111816</color>
     <color name="prayer_notif_text_secondary">#FF4A5552</color>
     <color name="prayer_notif_divider">#1F000000</color>
