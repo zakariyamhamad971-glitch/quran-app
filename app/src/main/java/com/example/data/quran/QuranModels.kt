@@ -46,6 +46,17 @@ data class VersesByPageResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class PaginationDto(
+  val next_page: Int? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class VersesByJuzResponse(
+  val verses: List<VerseDto> = emptyList(),
+  val pagination: PaginationDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
 data class VerseByKeyResponse(
   val verse: VerseDto,
 )
@@ -117,6 +128,18 @@ data class JuzMeta(
   val startPage: Int,
   val firstSurahId: Int,
   val firstAyah: Int,
+)
+
+@Immutable
+data class JuzQuarterMeta(
+  val rubNumber: Int,
+  val juzNumber: Int,
+  val hizbNumber: Int,
+  val quarterInHizb: Int,
+  val pageNumber: Int,
+  val surahId: Int,
+  val ayahNumber: Int,
+  val openingWords: String,
 )
 
 @Immutable

@@ -76,6 +76,7 @@ data class PersistedReaderState(
   val globalFontSizes: Map<String, CachedGlobalFontSizes> = emptyMap(),
   val checkedTafsirEditionIds: Set<String> = emptySet(),
   val reciterPreferredMoshafIds: Map<Int, Int> = emptyMap(),
+  val tafsirFontSizeSp: Float = 18f,
 )
 
 @Immutable
@@ -127,6 +128,9 @@ class ReaderPreferences(private val context: Context) {
     val ADHAN_PER_PRAYER_CONFIG_JSON = stringPreferencesKey("adhan_per_prayer_config_json")
     val ADHAN_IQAMA_CONFIG_JSON = stringPreferencesKey("adhan_iqama_config_json")
     val RECENT_PAGES = stringPreferencesKey("recent_pages_json")
+    val MUEZZIN_NOTES_JSON = stringPreferencesKey("muezzin_notes_json")
+    val MUEZZIN_404_COUNTS_JSON = stringPreferencesKey("muezzin_404_counts_json")
+    val TAFSIR_FONT_SIZE_SP = floatPreferencesKey("tafsir_font_size_sp")
   }
 
   data class PersistedPrayerPreferences(
@@ -135,6 +139,8 @@ class ReaderPreferences(private val context: Context) {
     val cachedSchedule: CachedPrayerSchedule? = null,
     val checkedDateKey: String = "",
     val checkedPrayerKeys: Set<String> = emptySet(),
+    val muezzinNotes: Map<String, String> = emptyMap(),
+    val muezzin404Counts: Map<String, Int> = emptyMap(),
   )
 
   val prayerStateFlow: Flow<PersistedPrayerPreferences> = context.dataStore.data.map { prefs ->
@@ -181,6 +187,8 @@ class ReaderPreferences(private val context: Context) {
       cachedSchedule = decodeCachedPrayerSchedule(prefs[Keys.PRAYER_SCHEDULE_CACHE_JSON]),
       checkedDateKey = prefs[Keys.PRAYER_CHECKED_DATE_KEY].orEmpty(),
       checkedPrayerKeys = prefs[Keys.PRAYER_CHECKED_KEYS].orEmpty(),
+      muezzinNotes = decodeStringMap(prefs[Keys.MUEZZIN_NOTES_JSON]),
+      muezzin404Counts = decodeIntMap(prefs[Keys.MUEZZIN_404_COUNTS_JSON]),
     )
   }
 
@@ -234,6 +242,7 @@ class ReaderPreferences(private val context: Context) {
       checkedTafsirEditionIds = prefs[Keys.CHECKED_TAFSIR_EDITION_IDS].orEmpty(),
       reciterPreferredMoshafIds = decodeReciterPreferredMoshafs(prefs[Keys.RECITER_PREFERRED_MOSHAF_JSON]),
       recentPages = decodeRecentPages(prefs[Keys.RECENT_PAGES]),
+      tafsirFontSizeSp = (prefs[Keys.TAFSIR_FONT_SIZE_SP] ?: 18f).coerceIn(18f, 32f),
     )
   }
 
@@ -678,6 +687,81 @@ class ReaderPreferences(private val context: Context) {
       if (checked) current.add(editionId) else current.remove(editionId)
       prefs[Keys.CHECKED_TAFSIR_EDITION_IDS] = current
     }
+  }
+
+  suspend fun setTafsirFontSizeSp(sizeSp: Float) {
+    context.dataStore.edit { it[Keys.TAFSIR_FONT_SIZE_SP] = sizeSp.coerceIn(18f, 32f) }
+  }
+
+  suspend fun saveMuezzinNote(recordingId: String, note: String) {
+    if (recordingId.isBlank()) return
+    val cleaned = note.trim()
+    context.dataStore.edit { prefs ->
+      val current = decodeStringMap(prefs[Keys.MUEZZIN_NOTES_JSON]).toMutableMap()
+      if (cleaned.isEmpty()) current.remove(recordingId) else current[recordingId] = cleaned
+      prefs[Keys.MUEZZIN_NOTES_JSON] = encodeStringMap(current)
+    }
+  }
+
+  suspend fun recordMuezzin404(recordingId: String) {
+    if (recordingId.isBlank()) return
+    context.dataStore.edit { prefs ->
+      val current = decodeIntMap(prefs[Keys.MUEZZIN_404_COUNTS_JSON]).toMutableMap()
+      current[recordingId] = (current[recordingId] ?: 0) + 1
+      prefs[Keys.MUEZZIN_404_COUNTS_JSON] = encodeIntMap(current)
+    }
+  }
+
+  suspend fun clearMuezzin404(recordingId: String) {
+    if (recordingId.isBlank()) return
+    context.dataStore.edit { prefs ->
+      val current = decodeIntMap(prefs[Keys.MUEZZIN_404_COUNTS_JSON]).toMutableMap()
+      if (current.remove(recordingId) != null) {
+        prefs[Keys.MUEZZIN_404_COUNTS_JSON] = encodeIntMap(current)
+      }
+    }
+  }
+
+  private fun decodeStringMap(raw: String?): Map<String, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+      val root = JSONObject(raw)
+      buildMap {
+        val keys = root.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val v = root.optString(k, "").trim()
+          if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+        }
+      }
+    }.getOrDefault(emptyMap())
+  }
+
+  private fun encodeStringMap(map: Map<String, String>): String {
+    val root = JSONObject()
+    for ((k, v) in map) root.put(k, v)
+    return root.toString()
+  }
+
+  private fun decodeIntMap(raw: String?): Map<String, Int> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+      val root = JSONObject(raw)
+      buildMap {
+        val keys = root.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val v = root.optInt(k, 0)
+          if (k.isNotBlank() && v > 0) put(k, v)
+        }
+      }
+    }.getOrDefault(emptyMap())
+  }
+
+  private fun encodeIntMap(map: Map<String, Int>): String {
+    val root = JSONObject()
+    for ((k, v) in map) root.put(k, v)
+    return root.toString()
   }
 
   suspend fun saveReciterPreferredMoshaf(reciterId: Int, moshafId: Int) {

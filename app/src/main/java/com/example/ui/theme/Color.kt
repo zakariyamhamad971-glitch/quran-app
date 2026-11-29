@@ -28,3 +28,12 @@ val QabasatNightGreen = Color(0xFF2B887E)
 val QabasatNightGold = Color(0xFFE0B45C)
 val QabasatError = Color(0xFFB3261E)
 val QabasatErrorDark = Color(0xFFF2B8B5)
+
+// Quran Index neutral dark palette (matching dark charcoal index while keeping pure black Mushaf)
+val QabasatIndexDarkBg = Color(0xFF1F1F1F)
+val QabasatIndexDarkTopBar = Color(0xFF2B2B2B)
+val QabasatIndexDarkSectionHeader = Color(0xFF2E2E2E)
+val QabasatIndexDarkDivider = Color(0xFF333333)
+val QabasatIndexDarkMuted = Color(0xFFB5B5B5)
+val QabasatIndexLightSectionHeader = Color(0xFFEDEFEB)
+

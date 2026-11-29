@@ -37,6 +37,14 @@ interface QuranComApi {
     @Query("page") page: Int = 1,
   ): Response<ResponseBody>
 
+  @GET("verses/by_juz/{juz}")
+  suspend fun getJuzVersesWithRubRaw(
+    @Path("juz") juz: Int,
+    @Query("fields") fields: String = "text_uthmani,page_number,juz_number,hizb_number,rub_el_hizb_number",
+    @Query("per_page") perPage: Int = 1000,
+    @Query("page") page: Int = 1,
+  ): Response<ResponseBody>
+
   @GET("chapters")
   suspend fun getChaptersRaw(
     @Query("language") language: String = "ar",

@@ -144,10 +144,12 @@ class AdhanPlaybackService : Service() {
         } else {
           val uri = soundRepository.resolvePlayableUri(config, prayerType)
           if (uri != null && config.mode != PrayerAlarmMode.SILENT) {
+            val rawFallback = deriveRawFallbackUri(uri)
             startAudioUri(
               uri = uri,
               loopIfShortAlarm = !isTest && config.mode == PrayerAlarmMode.SYSTEM_DEFAULT,
               volumePercent = volumePercent,
+              secondaryRemoteUri = rawFallback,
             )
           }
         }
@@ -160,6 +162,16 @@ class AdhanPlaybackService : Service() {
       }
     }
     return START_NOT_STICKY
+  }
+
+  private fun deriveRawFallbackUri(uri: Uri): Uri? {
+    val rawStr = uri.toString()
+    return if (rawStr.startsWith(KiwifuAdhanParser.CDN_BASE_URL)) {
+      val suffix = rawStr.removePrefix(KiwifuAdhanParser.CDN_BASE_URL)
+      runCatching { Uri.parse(KiwifuAdhanParser.RAW_BASE_URL + suffix) }.getOrNull()
+    } else {
+      null
+    }
   }
 
   private fun startGentleVibration() {
@@ -194,9 +206,30 @@ class AdhanPlaybackService : Service() {
     loopIfShortAlarm: Boolean,
     volumePercent: Int,
     fallbackOnErrorToSystem: Boolean = true,
+    secondaryRemoteUri: Uri? = null,
   ) {
     releasePlayer()
     val vol = (volumePercent.coerceIn(10, 100) / 100f)
+    fun tryNextFallback() {
+      if (secondaryRemoteUri != null && secondaryRemoteUri != uri) {
+        startAudioUri(
+          uri = secondaryRemoteUri,
+          loopIfShortAlarm = loopIfShortAlarm,
+          volumePercent = volumePercent,
+          fallbackOnErrorToSystem = fallbackOnErrorToSystem,
+          secondaryRemoteUri = null,
+        )
+      } else if (fallbackOnErrorToSystem) {
+        val fallback = soundRepository.resolveSystemDefaultAlarmUri()
+        if (fallback != null && fallback != uri) {
+          startAudioUri(fallback, loopIfShortAlarm = loopIfShortAlarm, volumePercent = volumePercent)
+        } else {
+          stopPlaybackAndExit()
+        }
+      } else {
+        stopPlaybackAndExit()
+      }
+    }
     runCatching {
       val mp = MediaPlayer().apply {
         setAudioAttributes(
@@ -205,18 +238,16 @@ class AdhanPlaybackService : Service() {
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build(),
         )
-        setDataSource(applicationContext, uri)
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+          setDataSource(applicationContext, uri, mapOf("User-Agent" to "Qabasat-Android"))
+        } else {
+          setDataSource(applicationContext, uri)
+        }
         isLooping = loopIfShortAlarm
         setVolume(vol, vol)
         setOnErrorListener { _, _, _ ->
-          if (fallbackOnErrorToSystem) {
-            val fallback = soundRepository.resolveSystemDefaultAlarmUri()
-            if (fallback != null && fallback != uri) {
-              startAudioUri(fallback, loopIfShortAlarm = loopIfShortAlarm, volumePercent = volumePercent)
-            } else {
-              stopPlaybackAndExit()
-            }
-          }
+          tryNextFallback()
           true
         }
         setOnCompletionListener {
@@ -234,12 +265,7 @@ class AdhanPlaybackService : Service() {
       }
       mediaPlayer = mp
     }.onFailure {
-      if (fallbackOnErrorToSystem) {
-        val fallback = soundRepository.resolveSystemDefaultAlarmUri()
-        if (fallback != null && fallback != uri) {
-          startAudioUri(fallback, loopIfShortAlarm = loopIfShortAlarm, volumePercent = volumePercent)
-        }
-      }
+      tryNextFallback()
     }
   }
 

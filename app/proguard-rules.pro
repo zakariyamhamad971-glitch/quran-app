@@ -57,4 +57,11 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# Adhan2 prayer calculations, kotlinx.datetime, and DataStore preferences
+-keep class com.batoulapps.adhan2.** { *; }
+-keep class kotlinx.datetime.** { *; }
+-dontwarn kotlinx.serialization.**
+-keep class androidx.datastore.** { *; }
+
+
 

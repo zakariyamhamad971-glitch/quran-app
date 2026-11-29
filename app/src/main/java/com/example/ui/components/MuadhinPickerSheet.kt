@@ -1,33 +1,44 @@
 package com.example.ui.components
 
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -43,25 +54,30 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,19 +92,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.prayer.AdhanRecordingItem
 import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.prayer.KiwifuAdhanParser
 import com.example.data.prayer.MuezzinGroup
 import com.example.data.prayer.PrayerAlarmConfig
-import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerFormatters
 import com.example.data.prayer.PrayerType
 import com.example.ui.theme.AmiriFontFamily
@@ -99,12 +124,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MuadhinPickerSheet(
   prayerType: PrayerType? = null,
   currentConfig: PrayerAlarmConfig = PrayerAlarmConfig(),
   selectedMuezzinIds: Set<String> = emptySet(),
+  muezzinNotes: Map<String, String> = emptyMap(),
+  recording404Counts: Map<String, Int> = emptyMap(),
+  onSaveMuezzinNote: (recordingId: String, note: String) -> Unit = { _, _ -> },
+  onRecord404Failure: (recordingId: String) -> Unit = {},
+  onClear404Failure: (recordingId: String) -> Unit = {},
   onSelectForPrayer: (targetPrayer: PrayerType, group: MuezzinGroup, recording: AdhanRecordingItem) -> Unit,
   onSelectForAllPrayers: (group: MuezzinGroup, recording: AdhanRecordingItem) -> Unit,
   onDismiss: () -> Unit,
@@ -114,6 +145,7 @@ fun MuadhinPickerSheet(
     searchQuery = ""
   }
   BackHandler(enabled = searchQuery.isEmpty(), onBack = onDismiss)
+
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
@@ -123,170 +155,210 @@ fun MuadhinPickerSheet(
   var isLoadingCatalog by remember { mutableStateOf(true) }
   var statusMessage by remember { mutableStateOf<String?>(null) }
 
-  var selectedCountry by remember { mutableStateOf<String?>(null) } // null = All
+  var selectedCountry by remember { mutableStateOf<String?>(null) }
   var onlyDownloaded by remember { mutableStateOf(false) }
 
   // Target scope when opened generally (prayerType == null): null = All 5 prayers, else specific PrayerType
   var applyTargetPrayer by remember(prayerType) { mutableStateOf(prayerType) }
 
-  // Expanded muezzin groups
+  // Expanded muezzin groups (single pane) and inspected group (wide two-pane)
   val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+  var inspectedGroupId by remember { mutableStateOf<String?>(null) }
 
   // Download tracking maps
   val downloadProgressMap = remember { mutableStateMapOf<String, Float>() }
   val downloadedMap = remember { mutableStateMapOf<String, Boolean>() }
   var selectingRecordingId by remember { mutableStateOf<String?>(null) }
 
-  // Full-adhan preview player state
+  // Personal note editor dialog state
+  var noteEditingRecording by remember { mutableStateOf<AdhanRecordingItem?>(null) }
+  var noteEditingText by remember { mutableStateOf("") }
+
+  // Media3 ExoPlayer full-adhan preview state
   var activeRecording by remember { mutableStateOf<AdhanRecordingItem?>(null) }
   var activeGroupName by remember { mutableStateOf("") }
   var isBufferingPreview by remember { mutableStateOf(false) }
   var isPlayingPreview by remember { mutableStateOf(false) }
   var previewPositionMs by remember { mutableIntStateOf(0) }
   var previewDurationMs by remember { mutableIntStateOf(0) }
-  var playerInstance by remember { mutableStateOf<MediaPlayer?>(null) }
   var isUserSeeking by remember { mutableStateOf(false) }
   var seekSliderMs by remember { mutableFloatStateOf(0f) }
 
+  // Track queued retry URIs if primary fails
+  var pendingFallbackUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+
+  val httpDataSourceFactory = remember {
+    DefaultHttpDataSource.Factory()
+      .setUserAgent("Qabasat-Android")
+      .setAllowCrossProtocolRedirects(true)
+      .setConnectTimeoutMs(15_000)
+      .setReadTimeoutMs(20_000)
+  }
+
+  val exoPlayer = remember(context) {
+    ExoPlayer.Builder(context.applicationContext)
+      .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+      .setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(C.USAGE_MEDIA)
+          .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+          .build(),
+        true,
+      )
+      .build()
+  }
+
   fun stopPreview() {
-    playerInstance?.runCatching {
-      if (isPlaying) stop()
-      reset()
-      release()
+    runCatching {
+      exoPlayer.stop()
+      exoPlayer.clearMediaItems()
     }
-    playerInstance = null
+    pendingFallbackUrls = emptyList()
     activeRecording = null
     activeGroupName = ""
     isBufferingPreview = false
     isPlayingPreview = false
     previewPositionMs = 0
     previewDurationMs = 0
+    seekSliderMs = 0f
   }
 
-  DisposableEffect(Unit) {
-    onDispose {
+  fun playMediaUri(uri: Uri) {
+    runCatching {
+      exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+      exoPlayer.prepare()
+      exoPlayer.playWhenReady = true
+    }.onFailure {
+      statusMessage = "تعذر تشغيل المعاينة"
       stopPreview()
     }
   }
 
-  // Poll MediaPlayer position while preview is active
-  LaunchedEffect(playerInstance, isPlayingPreview) {
-    val mp = playerInstance ?: return@LaunchedEffect
-    while (isActive && playerInstance === mp) {
-      runCatching {
-        if (!isUserSeeking) {
-          val dur = mp.duration.coerceAtLeast(0)
-          val pos = mp.currentPosition.coerceAtLeast(0)
-          previewDurationMs = dur
-          previewPositionMs = pos
-          seekSliderMs = pos.toFloat()
+  DisposableEffect(exoPlayer) {
+    val listener = object : Player.Listener {
+      override fun onPlaybackStateChanged(playbackState: Int) {
+        when (playbackState) {
+          Player.STATE_BUFFERING -> {
+            isBufferingPreview = true
+          }
+          Player.STATE_READY -> {
+            isBufferingPreview = false
+            previewDurationMs = exoPlayer.duration.coerceAtLeast(0L).toInt()
+            isPlayingPreview = exoPlayer.isPlaying
+            activeRecording?.id?.let { id ->
+              if ((recording404Counts[id] ?: 0) > 0) {
+                onClear404Failure(id)
+              }
+            }
+          }
+          Player.STATE_ENDED -> {
+            isPlayingPreview = false
+            isBufferingPreview = false
+            exoPlayer.pause()
+            exoPlayer.seekTo(0L)
+            previewPositionMs = 0
+            seekSliderMs = 0f
+          }
+          Player.STATE_IDLE -> {
+            isBufferingPreview = false
+            isPlayingPreview = false
+          }
         }
-        isPlayingPreview = mp.isPlaying
       }
+
+      override fun onIsPlayingChanged(isPlaying: Boolean) {
+        isPlayingPreview = isPlaying
+      }
+
+      override fun onPlayerError(error: PlaybackException) {
+        val nextUrls = pendingFallbackUrls
+        if (nextUrls.isNotEmpty()) {
+          val nextUrl = nextUrls.first()
+          pendingFallbackUrls = nextUrls.drop(1)
+          isBufferingPreview = true
+          playMediaUri(Uri.parse(nextUrl))
+          return
+        }
+
+        val failedRec = activeRecording
+        var cause: Throwable? = error
+        var httpCode = -1
+        while (cause != null) {
+          if (cause is HttpDataSource.InvalidResponseCodeException) {
+            httpCode = cause.responseCode
+            break
+          }
+          cause = cause.cause
+        }
+        if (httpCode == 404 && failedRec != null) {
+          onRecord404Failure(failedRec.id)
+          statusMessage = "التسجيل غير متاح (404): ${failedRec.fileName}"
+        } else {
+          statusMessage = if (failedRec != null) {
+            "تعذر تحميل أو تشغيل التسجيل: ${failedRec.fileName}"
+          } else {
+            "تعذر تحميل أو تشغيل هذا التسجيل"
+          }
+        }
+        stopPreview()
+      }
+    }
+    exoPlayer.addListener(listener)
+    onDispose {
+      exoPlayer.removeListener(listener)
+      runCatching { exoPlayer.release() }
+    }
+  }
+
+  // Poll ExoPlayer position while preview is active
+  LaunchedEffect(activeRecording?.id, isPlayingPreview) {
+    while (isActive && activeRecording != null) {
+      if (!isUserSeeking) {
+        val dur = exoPlayer.duration.coerceAtLeast(0L).toInt()
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L).toInt()
+        previewDurationMs = dur
+        previewPositionMs = pos
+        seekSliderMs = pos.toFloat()
+      }
+      isPlayingPreview = exoPlayer.isPlaying
       delay(250L)
     }
   }
 
-  fun startPreviewUri(
-    recording: AdhanRecordingItem,
-    groupName: String,
-    uri: Uri,
-    fallbackRemoteUrl: String? = null,
-  ) {
-    scope.launch(Dispatchers.Main.immediate) {
-      runCatching {
-        val mp = MediaPlayer().apply {
-          setAudioAttributes(
-            AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_MEDIA)
-              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-              .build(),
-          )
-          setDataSource(context, uri)
-          setOnPreparedListener { player ->
-            isBufferingPreview = false
-            previewDurationMs = player.duration.coerceAtLeast(0)
-            previewPositionMs = 0
-            runCatching {
-              player.start()
-              isPlayingPreview = true
-            }.onFailure {
-              statusMessage = "تعذر بدء تشغيل صوت الأذان"
-              stopPreview()
-            }
-          }
-          setOnCompletionListener {
-            isPlayingPreview = false
-            previewPositionMs = 0
-            seekSliderMs = 0f
-            runCatching { it.seekTo(0) }
-          }
-          setOnErrorListener { _, _, _ ->
-            if (!fallbackRemoteUrl.isNullOrBlank() && uri.toString() != fallbackRemoteUrl) {
-              playerInstance?.runCatching { reset(); release() }
-              playerInstance = null
-              startPreviewUri(recording, groupName, Uri.parse(fallbackRemoteUrl), null)
-            } else {
-              statusMessage = "تعذر تحميل أو تشغيل هذا التسجيل"
-              stopPreview()
-            }
-            true
-          }
-          prepareAsync()
-        }
-        playerInstance = mp
-      }.onFailure {
-        if (!fallbackRemoteUrl.isNullOrBlank() && uri.toString() != fallbackRemoteUrl) {
-          startPreviewUri(recording, groupName, Uri.parse(fallbackRemoteUrl), null)
-        } else {
-          statusMessage = "تعذر تشغيل المعاينة"
-          stopPreview()
-        }
-      }
-    }
-  }
-
   fun togglePlayRecording(group: MuezzinGroup, recording: AdhanRecordingItem) {
-    if (activeRecording?.id == recording.id && playerInstance != null) {
-      val mp = playerInstance ?: return
-      runCatching {
-        if (mp.isPlaying) {
-          mp.pause()
-          isPlayingPreview = false
-        } else if (!isBufferingPreview) {
-          mp.start()
-          isPlayingPreview = true
-        }
+    statusMessage = null
+    if (activeRecording?.id == recording.id) {
+      if (exoPlayer.isPlaying) {
+        exoPlayer.pause()
+        isPlayingPreview = false
+      } else if (!isBufferingPreview) {
+        exoPlayer.play()
+        isPlayingPreview = true
       }
       return
     }
+
     stopPreview()
-    statusMessage = null
     activeRecording = recording
     activeGroupName = group.arabicName
     isBufferingPreview = true
 
     val localFile = soundRepository.getLocalMuezzinAudioFile(recording.id)
     if (localFile.exists() && localFile.length() > 4096L) {
-      startPreviewUri(recording, group.arabicName, Uri.fromFile(localFile), recording.primaryUrl)
+      pendingFallbackUrls = listOf(recording.primaryUrl, recording.fallbackUrl).distinct()
+      playMediaUri(Uri.fromFile(localFile))
     } else {
-      startPreviewUri(
-        recording = recording,
-        groupName = group.arabicName,
-        uri = Uri.parse(recording.primaryUrl),
-        fallbackRemoteUrl = recording.fallbackUrl,
-      )
+      pendingFallbackUrls = listOf(recording.fallbackUrl).filter { it != recording.primaryUrl }
+      playMediaUri(Uri.parse(recording.primaryUrl))
     }
   }
 
   fun seekPreviewTo(targetMs: Int) {
-    val mp = playerInstance ?: return
+    if (activeRecording == null) return
     val clamped = targetMs.coerceIn(0, previewDurationMs.coerceAtLeast(0))
-    runCatching {
-      mp.seekTo(clamped)
-      previewPositionMs = clamped
-      seekSliderMs = clamped.toFloat()
-    }
+    exoPlayer.seekTo(clamped.toLong())
+    previewPositionMs = clamped
+    seekSliderMs = clamped.toFloat()
   }
 
   fun loadCatalog(forceRefresh: Boolean = false) {
@@ -314,8 +386,8 @@ fun MuadhinPickerSheet(
 
   fun triggerDownload(recording: AdhanRecordingItem) {
     if (downloadProgressMap.containsKey(recording.id)) return
-    downloadProgressMap[recording.id] = 0f
     statusMessage = null
+    downloadProgressMap[recording.id] = 0f
     scope.launch {
       val res = soundRepository.downloadRecording(recording) { written, total ->
         val frac = if (total > 0L) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
@@ -324,13 +396,19 @@ fun MuadhinPickerSheet(
       downloadProgressMap.remove(recording.id)
       if (res.isSuccess) {
         downloadedMap[recording.id] = true
+        onClear404Failure(recording.id)
       } else {
-        statusMessage = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل"
+        val msg = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل"
+        if (msg.contains("404")) {
+          onRecord404Failure(recording.id)
+        }
+        statusMessage = "$msg (${recording.fileName})"
       }
     }
   }
 
   fun triggerDelete(recording: AdhanRecordingItem) {
+    statusMessage = null
     if (activeRecording?.id == recording.id) {
       stopPreview()
     }
@@ -344,7 +422,6 @@ fun MuadhinPickerSheet(
     selectingRecordingId = recording.id
     scope.launch {
       val target = applyTargetPrayer
-      // Ensure primary chosen recording is downloaded first
       if (!soundRepository.isMuezzinDownloaded(recording.id)) {
         downloadProgressMap[recording.id] = 0f
         val res = soundRepository.downloadRecording(recording) { written, total ->
@@ -354,14 +431,18 @@ fun MuadhinPickerSheet(
         downloadProgressMap.remove(recording.id)
         if (res.isFailure) {
           selectingRecordingId = null
-          statusMessage = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل قبل التعيين"
+          val msg = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل قبل التعيين"
+          if (msg.contains("404")) {
+            onRecord404Failure(recording.id)
+          }
+          statusMessage = "$msg (${recording.fileName})"
           return@launch
         }
         downloadedMap[recording.id] = true
+        onClear404Failure(recording.id)
       }
 
       if (target == null) {
-        // Apply to all 5 prayers — also pre-download Fajr recording if distinct and available
         val fajrRec = KiwifuAdhanParser.selectRecordingForPrayer(group, recording, PrayerType.FAJR)
         if (fajrRec.id != recording.id && !soundRepository.isMuezzinDownloaded(fajrRec.id)) {
           downloadProgressMap[fajrRec.id] = 0f
@@ -372,13 +453,13 @@ fun MuadhinPickerSheet(
           downloadProgressMap.remove(fajrRec.id)
           if (fajrRes.isSuccess) {
             downloadedMap[fajrRec.id] = true
+            onClear404Failure(fajrRec.id)
           }
         }
         selectingRecordingId = null
         onSelectForAllPrayers(group, recording)
         onDismiss()
       } else {
-        // If single prayer is Fajr and user picked another recording, respect selected recording directly
         selectingRecordingId = null
         onSelectForPrayer(target, group, recording)
         onDismiss()
@@ -387,19 +468,40 @@ fun MuadhinPickerSheet(
   }
 
   val downloadedStateSnapshot = downloadedMap.toMap()
+
+  // Filter recordings that had 2+ confirmed 404 failures unless already downloaded locally
+  val sanitizedGroups = remember(groups, recording404Counts, downloadedStateSnapshot) {
+    groups.mapNotNull { grp ->
+      val visibleRecs = grp.recordings.filter { rec ->
+        downloadedStateSnapshot[rec.id] == true || (recording404Counts[rec.id] ?: 0) < 2
+      }
+      if (visibleRecs.isEmpty()) {
+        null
+      } else if (visibleRecs.size == grp.recordings.size) {
+        grp
+      } else {
+        grp.copy(
+          hasFajr = visibleRecs.any { it.isFajr },
+          hasNonFajr = visibleRecs.any { !it.isFajr },
+          recordings = visibleRecs,
+        )
+      }
+    }
+  }
+
   val filteredGroups = remember(
-    groups,
+    sanitizedGroups,
     searchQuery,
     selectedCountry,
     onlyDownloaded,
     downloadedStateSnapshot,
   ) {
-    groups.filter { grp ->
+    val preFiltered = sanitizedGroups.filter { grp ->
       val matchesCountry = selectedCountry == null || grp.countryAr == selectedCountry
-      val matchesSearch = KiwifuAdhanParser.matchesSearchQuery(grp, searchQuery)
       val matchesDl = !onlyDownloaded || grp.recordings.any { downloadedStateSnapshot[it.id] == true }
-      matchesCountry && matchesSearch && matchesDl
+      matchesCountry && matchesDl
     }
+    KiwifuAdhanParser.searchAndRankGroups(preFiltered, searchQuery)
   }
 
   val activeConfigIds = remember(currentConfig, selectedMuezzinIds) {
@@ -410,398 +512,924 @@ fun MuadhinPickerSheet(
     }
   }
 
-  Dialog(
-    onDismissRequest = onDismiss,
-    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-  ) {
-    Surface(
+  val blockerInteraction = remember { MutableInteractionSource() }
+
+  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    Scaffold(
       modifier = Modifier
         .fillMaxSize()
-        .wrapContentWidth(Alignment.CenterHorizontally)
-        .widthIn(max = 900.dp),
-      color = MaterialTheme.colorScheme.surface,
-    ) {
-      Column(
+        .clickable(
+          interactionSource = blockerInteraction,
+          indication = null,
+          onClick = {},
+        )
+        .testTag("muadhins_fullscreen_scaffold"),
+      containerColor = MaterialTheme.colorScheme.surface,
+      contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      topBar = {
+        TopAppBar(
+          modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.primary,
+          ),
+          navigationIcon = {
+            IconButton(
+              onClick = {
+                if (searchQuery.isNotEmpty()) {
+                  searchQuery = ""
+                } else {
+                  onDismiss()
+                }
+              },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("muadhins_back_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = if (searchQuery.isNotEmpty()) "مسح البحث" else "رجوع",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          },
+          title = {
+            val countText = if (sanitizedGroups.isNotEmpty()) {
+              " (${PrayerFormatters.toArabicIndicDigits(sanitizedGroups.size)})"
+            } else {
+              ""
+            }
+            Column {
+              Text(
+                text = "المؤذنون$countText",
+                style = MaterialTheme.typography.titleLarge.copy(
+                  fontFamily = AmiriFontFamily,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 22.sp,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = if (applyTargetPrayer != null) {
+                  "مؤذن صلاة ${applyTargetPrayer?.arabicName} • اضغط مطولاً على التسجيل لإضافة ملاحظة"
+                } else {
+                  "استمع للأذان كاملاً وحمّله للعمل بدون إنترنت"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          },
+          actions = {
+            IconButton(
+              onClick = { loadCatalog(forceRefresh = true) },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("muadhins_refresh_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "تحديث قائمة المؤذنين",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          },
+        )
+      },
+    ) { innerPadding ->
+      BoxWithConstraints(
         modifier = Modifier
           .fillMaxSize()
-          .padding(horizontal = 20.dp, vertical = 16.dp),
+          .padding(innerPadding)
+          .windowInsetsPadding(WindowInsets.navigationBars)
+          .imePadding(),
       ) {
-      // Header
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          val countText = if (groups.isNotEmpty()) {
-            " (${PrayerFormatters.toArabicIndicDigits(groups.size)})"
-          } else {
-            ""
+        val isTwoPane = maxWidth >= 700.dp
+
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+          if (!statusMessage.isNullOrBlank()) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  Icons.Filled.ErrorOutline,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = statusMessage.orEmpty(),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                  onClick = { statusMessage = null },
+                  modifier = Modifier.size(32.dp),
+                ) {
+                  Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "إخفاء التنبيه",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+            }
+            Spacer(Modifier.height(8.dp))
           }
+
+          if (isTwoPane) {
+            val inspectedGroup = remember(filteredGroups, inspectedGroupId, activeConfigIds) {
+              filteredGroups.firstOrNull { it.id == inspectedGroupId }
+                ?: filteredGroups.firstOrNull { grp ->
+                  activeConfigIds.contains(grp.id) || grp.recordings.any { activeConfigIds.contains(it.id) }
+                }
+                ?: filteredGroups.firstOrNull()
+            }
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              // Master pane (Search + Filters + Muezzin list)
+              Column(
+                modifier = Modifier
+                  .weight(0.46f)
+                  .fillMaxHeight(),
+              ) {
+                MuezzinFilterHeader(
+                  searchQuery = searchQuery,
+                  onSearchQueryChange = { searchQuery = it },
+                  applyTargetPrayer = applyTargetPrayer,
+                  onSelectTargetPrayer = { applyTargetPrayer = it },
+                  totalGroupsCount = sanitizedGroups.size,
+                  downloadedCount = downloadedStateSnapshot.values.count { it },
+                  countries = countries,
+                  selectedCountry = selectedCountry,
+                  onlyDownloaded = onlyDownloaded,
+                  onSelectAllFilter = {
+                    selectedCountry = null
+                    onlyDownloaded = false
+                  },
+                  onToggleDownloadedFilter = { onlyDownloaded = !onlyDownloaded },
+                  onSelectCountry = { c ->
+                    selectedCountry = if (selectedCountry == c) null else c
+                  },
+                )
+                Spacer(Modifier.height(8.dp))
+
+                MuezzinListEmptyOrContent(
+                  isLoadingCatalog = isLoadingCatalog,
+                  hasAnyGroups = sanitizedGroups.isNotEmpty(),
+                  onlyDownloaded = onlyDownloaded,
+                  filteredGroups = filteredGroups,
+                  onRetry = { loadCatalog(forceRefresh = true) },
+                  modifier = Modifier.weight(1f),
+                ) {
+                  LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                  ) {
+                    items(filteredGroups, key = { it.id }) { group ->
+                      val isGroupSelected = activeConfigIds.contains(group.id) ||
+                        group.recordings.any { activeConfigIds.contains(it.id) }
+                      val isInspected = inspectedGroup?.id == group.id
+                      MuezzinGroupSummaryRow(
+                        group = group,
+                        isSelected = isGroupSelected,
+                        isInspected = isInspected,
+                        onClick = { inspectedGroupId = group.id },
+                      )
+                    }
+                  }
+                }
+              }
+
+              VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+              // Detail pane (Preview bar + Selected muezzin recordings)
+              Column(
+                modifier = Modifier
+                  .weight(0.54f)
+                  .fillMaxHeight(),
+              ) {
+                AnimatedVisibility(visible = activeRecording != null) {
+                  val currentRec = activeRecording
+                  if (currentRec != null) {
+                    PreviewPlayerBar(
+                      recording = currentRec,
+                      groupName = activeGroupName,
+                      isBuffering = isBufferingPreview,
+                      isPlaying = isPlayingPreview,
+                      positionMs = previewPositionMs,
+                      durationMs = previewDurationMs,
+                      isUserSeeking = isUserSeeking,
+                      seekSliderMs = seekSliderMs,
+                      onStartSeek = { valFloat ->
+                        isUserSeeking = true
+                        seekSliderMs = valFloat
+                      },
+                      onFinishSeek = {
+                        isUserSeeking = false
+                        seekPreviewTo(seekSliderMs.toInt())
+                      },
+                      onSeekDelta = { delta -> seekPreviewTo(previewPositionMs + delta) },
+                      onTogglePlayPause = {
+                        sanitizedGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
+                          togglePlayRecording(grp, currentRec)
+                        }
+                      },
+                      onStop = { stopPreview() },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                  }
+                }
+
+                if (inspectedGroup == null) {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .weight(1f),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = "اختر مؤذناً من القائمة لعرض تسجيلاته",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                } else {
+                  val isGroupSelected = activeConfigIds.contains(inspectedGroup.id) ||
+                    inspectedGroup.recordings.any { activeConfigIds.contains(it.id) }
+                  Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                      Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      ) {
+                        Text(
+                          text = inspectedGroup.arabicName,
+                          style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = AmiriFontFamily,
+                            fontWeight = FontWeight.Bold,
+                          ),
+                          color = MaterialTheme.colorScheme.primary,
+                          modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isGroupSelected) {
+                          Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "مختار حالياً",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                          )
+                        }
+                        MuezzinAdhanTypeBadge(inspectedGroup)
+                      }
+                      Spacer(Modifier.height(4.dp))
+                      Text(
+                        text = buildMuezzinMetaLine(inspectedGroup),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
+
+                  Spacer(Modifier.height(10.dp))
+
+                  LazyColumn(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                  ) {
+                    items(inspectedGroup.recordings, key = { it.id }) { rec ->
+                      val isPlayingThis = activeRecording?.id == rec.id
+                      val isDownloaded = downloadedStateSnapshot[rec.id] == true
+                      val progress = downloadProgressMap[rec.id]
+                      RecordingRowItem(
+                        recording = rec,
+                        isPlayingThis = isPlayingThis,
+                        isBuffering = isPlayingThis && isBufferingPreview,
+                        isActivelyPlaying = isPlayingThis && isPlayingPreview,
+                        isDownloaded = isDownloaded,
+                        isDownloading = progress != null,
+                        downloadProgress = progress ?: 0f,
+                        isSelecting = selectingRecordingId == rec.id,
+                        isSelected = activeConfigIds.contains(rec.id),
+                        has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
+                        personalNote = muezzinNotes[rec.id],
+                        onPlay = { togglePlayRecording(inspectedGroup, rec) },
+                        onDownload = { triggerDownload(rec) },
+                        onDelete = { triggerDelete(rec) },
+                        onSelect = { handleSelectRecording(inspectedGroup, rec) },
+                        onLongClickNote = {
+                          noteEditingRecording = rec
+                          noteEditingText = muezzinNotes[rec.id].orEmpty()
+                        },
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          } else {
+            // Single-pane layout (compact / medium width) centered cleanly
+            Column(
+              modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxSize()
+                .align(Alignment.CenterHorizontally),
+            ) {
+              MuezzinFilterHeader(
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                applyTargetPrayer = applyTargetPrayer,
+                onSelectTargetPrayer = { applyTargetPrayer = it },
+                totalGroupsCount = sanitizedGroups.size,
+                downloadedCount = downloadedStateSnapshot.values.count { it },
+                countries = countries,
+                selectedCountry = selectedCountry,
+                onlyDownloaded = onlyDownloaded,
+                onSelectAllFilter = {
+                  selectedCountry = null
+                  onlyDownloaded = false
+                },
+                onToggleDownloadedFilter = { onlyDownloaded = !onlyDownloaded },
+                onSelectCountry = { c ->
+                  selectedCountry = if (selectedCountry == c) null else c
+                },
+              )
+
+              AnimatedVisibility(visible = activeRecording != null) {
+                val currentRec = activeRecording
+                if (currentRec != null) {
+                  Column {
+                    Spacer(Modifier.height(8.dp))
+                    PreviewPlayerBar(
+                      recording = currentRec,
+                      groupName = activeGroupName,
+                      isBuffering = isBufferingPreview,
+                      isPlaying = isPlayingPreview,
+                      positionMs = previewPositionMs,
+                      durationMs = previewDurationMs,
+                      isUserSeeking = isUserSeeking,
+                      seekSliderMs = seekSliderMs,
+                      onStartSeek = { valFloat ->
+                        isUserSeeking = true
+                        seekSliderMs = valFloat
+                      },
+                      onFinishSeek = {
+                        isUserSeeking = false
+                        seekPreviewTo(seekSliderMs.toInt())
+                      },
+                      onSeekDelta = { delta -> seekPreviewTo(previewPositionMs + delta) },
+                      onTogglePlayPause = {
+                        sanitizedGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
+                          togglePlayRecording(grp, currentRec)
+                        }
+                      },
+                      onStop = { stopPreview() },
+                    )
+                  }
+                }
+              }
+
+              Spacer(Modifier.height(8.dp))
+
+              MuezzinListEmptyOrContent(
+                isLoadingCatalog = isLoadingCatalog,
+                hasAnyGroups = sanitizedGroups.isNotEmpty(),
+                onlyDownloaded = onlyDownloaded,
+                filteredGroups = filteredGroups,
+                onRetry = { loadCatalog(forceRefresh = true) },
+                modifier = Modifier.weight(1f),
+              ) {
+                LazyColumn(
+                  modifier = Modifier.fillMaxSize(),
+                  verticalArrangement = Arrangement.spacedBy(8.dp),
+                  contentPadding = PaddingValues(bottom = 20.dp),
+                ) {
+                  items(filteredGroups, key = { it.id }) { group ->
+                    val isExpanded = expandedGroups[group.id] ?: false
+                    val isGroupSelected = activeConfigIds.contains(group.id) ||
+                      group.recordings.any { activeConfigIds.contains(it.id) }
+
+                    MuezzinGroupCard(
+                      group = group,
+                      isExpanded = isExpanded,
+                      isSelected = isGroupSelected,
+                      activeRecordingId = activeRecording?.id,
+                      isBufferingPreview = isBufferingPreview,
+                      isPlayingPreview = isPlayingPreview,
+                      selectingRecordingId = selectingRecordingId,
+                      activeConfigIds = activeConfigIds,
+                      downloadedMap = downloadedStateSnapshot,
+                      downloadProgressMap = downloadProgressMap.toMap(),
+                      muezzinNotes = muezzinNotes,
+                      recording404Counts = recording404Counts,
+                      onToggleExpand = {
+                        expandedGroups[group.id] = !isExpanded
+                      },
+                      onPlayRecording = { rec -> togglePlayRecording(group, rec) },
+                      onDownloadRecording = { rec -> triggerDownload(rec) },
+                      onDeleteRecording = { rec -> triggerDelete(rec) },
+                      onSelectRecording = { rec -> handleSelectRecording(group, rec) },
+                      onLongClickRecording = { rec ->
+                        noteEditingRecording = rec
+                        noteEditingText = muezzinNotes[rec.id].orEmpty()
+                      },
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  noteEditingRecording?.let { rec ->
+    AlertDialog(
+      onDismissRequest = { noteEditingRecording = null },
+      title = {
+        Text(
+          text = "ملاحظة شخصية للتسجيل",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "المؤذنون$countText",
-            style = MaterialTheme.typography.titleLarge.copy(
-              fontFamily = AmiriFontFamily,
-              fontWeight = FontWeight.Bold,
-              fontSize = 24.sp,
-            ),
-            color = MaterialTheme.colorScheme.primary,
+            text = rec.fileName,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
           )
+          OutlinedTextField(
+            value = noteEditingText,
+            onValueChange = { noteEditingText = it },
+            placeholder = { Text("اكتب ملاحظتك (مثلاً: أذان هادئ / ممتاز للفجر)") },
+            minLines = 2,
+            maxLines = 4,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("muadhin_note_input"),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            onSaveMuezzinNote(rec.id, noteEditingText)
+            noteEditingRecording = null
+          },
+          modifier = Modifier.testTag("muadhin_note_save_button"),
+        ) {
+          Text("حفظ")
+        }
+      },
+      dismissButton = {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          if (!muezzinNotes[rec.id].isNullOrBlank()) {
+            TextButton(
+              onClick = {
+                onSaveMuezzinNote(rec.id, "")
+                noteEditingRecording = null
+              },
+            ) {
+              Text("حذف الملاحظة", color = MaterialTheme.colorScheme.error)
+            }
+          }
+          TextButton(onClick = { noteEditingRecording = null }) {
+            Text("إلغاء")
+          }
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun MuezzinFilterHeader(
+  searchQuery: String,
+  onSearchQueryChange: (String) -> Unit,
+  applyTargetPrayer: PrayerType?,
+  onSelectTargetPrayer: (PrayerType?) -> Unit,
+  totalGroupsCount: Int,
+  downloadedCount: Int,
+  countries: List<String>,
+  selectedCountry: String?,
+  onlyDownloaded: Boolean,
+  onSelectAllFilter: () -> Unit,
+  onToggleDownloadedFilter: () -> Unit,
+  onSelectCountry: (String) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      FilterChip(
+        selected = applyTargetPrayer == null,
+        onClick = { onSelectTargetPrayer(null) },
+        label = { Text("جميع الصلوات") },
+        modifier = Modifier.heightIn(min = 48.dp),
+      )
+      PrayerType.entries.filter { it != PrayerType.SUNRISE }.forEach { pt ->
+        FilterChip(
+          selected = applyTargetPrayer == pt,
+          onClick = { onSelectTargetPrayer(pt) },
+          label = { Text(pt.arabicName) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+      }
+    }
+
+    OutlinedTextField(
+      value = searchQuery,
+      onValueChange = onSearchQueryChange,
+      placeholder = { Text("ابحث باسم المؤذن (مثل: أذان الشيخ مصطفى إسماعيل)") },
+      leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+      trailingIcon = {
+        if (searchQuery.isNotEmpty()) {
+          IconButton(
+            onClick = { onSearchQueryChange("") },
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+          }
+        }
+      },
+      singleLine = true,
+      shape = RoundedCornerShape(14.dp),
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("muadhin_search_input"),
+    )
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      FilterChip(
+        selected = selectedCountry == null && !onlyDownloaded,
+        onClick = onSelectAllFilter,
+        label = { Text("الكل (${PrayerFormatters.toArabicIndicDigits(totalGroupsCount)})") },
+        modifier = Modifier.heightIn(min = 48.dp),
+      )
+      FilterChip(
+        selected = onlyDownloaded,
+        onClick = onToggleDownloadedFilter,
+        label = { Text("المحفوظة (${PrayerFormatters.toArabicIndicDigits(downloadedCount)})") },
+        modifier = Modifier.heightIn(min = 48.dp),
+      )
+      countries.forEach { country ->
+        FilterChip(
+          selected = selectedCountry == country,
+          onClick = { onSelectCountry(country) },
+          label = { Text(country) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun MuezzinListEmptyOrContent(
+  isLoadingCatalog: Boolean,
+  hasAnyGroups: Boolean,
+  onlyDownloaded: Boolean,
+  filteredGroups: List<MuezzinGroup>,
+  onRetry: () -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  Box(modifier = modifier.fillMaxWidth()) {
+    when {
+      isLoadingCatalog -> {
+        Column(
+          modifier = Modifier.align(Alignment.Center),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          CircularProgressIndicator(modifier = Modifier.size(36.dp))
+          Spacer(Modifier.height(10.dp))
           Text(
-            text = if (applyTargetPrayer != null) {
-              "استمع وحمّل واختر مؤذن صلاة ${applyTargetPrayer?.arabicName}"
-            } else {
-              "استمع للأذان كاملاً وحمّله للعمل بدون إنترنت لجميع الصلوات"
-            },
+            text = "جاري جلب قائمة المؤذنين...",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        IconButton(
-          onClick = { loadCatalog(forceRefresh = true) },
-          modifier = Modifier.size(48.dp),
-        ) {
-          Icon(Icons.Filled.Refresh, contentDescription = "تحديث قائمة المؤذنين")
-        }
-        IconButton(
-          onClick = onDismiss,
-          modifier = Modifier.size(48.dp),
-        ) {
-          Icon(Icons.Filled.Close, contentDescription = "إغلاق")
-        }
       }
-
-      if (!statusMessage.isNullOrBlank()) {
-        Spacer(Modifier.height(6.dp))
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(
-              Icons.Filled.ErrorOutline,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.error,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = statusMessage.orEmpty(),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.weight(1f),
-            )
-          }
-        }
-      }
-
-      // Target prayer scope selector (visible when opened standalone or allowing scope switch)
-      Spacer(Modifier.height(8.dp))
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        FilterChip(
-          selected = applyTargetPrayer == null,
-          onClick = { applyTargetPrayer = null },
-          label = { Text("جميع الصلوات") },
-          modifier = Modifier.heightIn(min = 40.dp),
-        )
-        PrayerType.entries.filter { it != PrayerType.SUNRISE }.forEach { pt ->
-          FilterChip(
-            selected = applyTargetPrayer == pt,
-            onClick = { applyTargetPrayer = pt },
-            label = { Text(pt.arabicName) },
-            modifier = Modifier.heightIn(min = 40.dp),
-          )
-        }
-      }
-
-      Spacer(Modifier.height(8.dp))
-
-      // Arabic normalized Search Box
-      OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        placeholder = { Text("ابحث باسم المؤذن أو البلد (مثل: مصطفى، السديس، مصر)") },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = {
-          if (searchQuery.isNotEmpty()) {
-            IconButton(onClick = { searchQuery = "" }) {
-              Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
-            }
-          }
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("muadhin_search_input"),
-      )
-
-      Spacer(Modifier.height(8.dp))
-
-      // Country + Offline Filter Chips
-      val totalDownloadedCount = downloadedStateSnapshot.values.count { it }
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        FilterChip(
-          selected = selectedCountry == null && !onlyDownloaded,
-          onClick = {
-            selectedCountry = null
-            onlyDownloaded = false
-          },
-          label = { Text("الكل (${PrayerFormatters.toArabicIndicDigits(groups.size)})") },
-        )
-        FilterChip(
-          selected = onlyDownloaded,
-          onClick = { onlyDownloaded = !onlyDownloaded },
-          label = { Text("المحفوظة (${PrayerFormatters.toArabicIndicDigits(totalDownloadedCount)})") },
-        )
-        countries.forEach { country ->
-          FilterChip(
-            selected = selectedCountry == country,
-            onClick = {
-              selectedCountry = if (selectedCountry == country) null else country
-            },
-            label = { Text(country) },
-          )
-        }
-      }
-
-      // Live Full-Adhan Audio Controller Bar when playing/paused
-      AnimatedVisibility(visible = activeRecording != null) {
-        val currentRec = activeRecording
-        if (currentRec != null) {
-          Spacer(Modifier.height(8.dp))
-          Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("muadhin_preview_player_bar"),
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = activeGroupName,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Text(
-                    text = currentRec.arabicTitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                IconButton(
-                  onClick = { stopPreview() },
-                  modifier = Modifier.size(48.dp),
-                ) {
-                  Icon(Icons.Filled.Stop, contentDescription = "إيقاف المعاينة")
-                }
-              }
-
-              val dur = previewDurationMs.coerceAtLeast(0)
-              val sliderMax = dur.coerceAtLeast(1).toFloat()
-              val sliderVal = if (isUserSeeking) {
-                seekSliderMs.coerceIn(0f, sliderMax)
-              } else {
-                previewPositionMs.coerceIn(0, dur).toFloat()
-              }
-
-              Slider(
-                value = sliderVal,
-                onValueChange = {
-                  isUserSeeking = true
-                  seekSliderMs = it
-                },
-                onValueChangeFinished = {
-                  isUserSeeking = false
-                  seekPreviewTo(seekSliderMs.toInt())
-                },
-                valueRange = 0f..sliderMax,
-                enabled = dur > 0 && !isBufferingPreview,
-                modifier = Modifier.fillMaxWidth(),
-              )
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  text = formatMmSsArabic(previewPositionMs),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  IconButton(
-                    onClick = { seekPreviewTo(previewPositionMs - 10_000) },
-                    enabled = dur > 0 && !isBufferingPreview,
-                    modifier = Modifier.size(48.dp),
-                  ) {
-                    Icon(Icons.Filled.Replay10, contentDescription = "تأخير ١٠ ثوانٍ")
-                  }
-                  Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                      .size(48.dp)
-                      .clip(CircleShape)
-                      .clickable {
-                        groups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
-                          togglePlayRecording(grp, currentRec)
-                        }
-                      },
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      if (isBufferingPreview) {
-                        CircularProgressIndicator(
-                          modifier = Modifier.size(22.dp),
-                          strokeWidth = 2.dp,
-                          color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                      } else {
-                        Icon(
-                          imageVector = if (isPlayingPreview) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                          contentDescription = if (isPlayingPreview) "إيقاف مؤقت" else "تشغيل",
-                          tint = MaterialTheme.colorScheme.onPrimary,
-                        )
-                      }
-                    }
-                  }
-                  IconButton(
-                    onClick = { seekPreviewTo(previewPositionMs + 10_000) },
-                    enabled = dur > 0 && !isBufferingPreview,
-                    modifier = Modifier.size(48.dp),
-                  ) {
-                    Icon(Icons.Filled.Forward10, contentDescription = "تقديم ١٠ ثوانٍ")
-                  }
-                }
-                Text(
-                  text = formatMmSsArabic(dur),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      Spacer(Modifier.height(8.dp))
-
-      if (isLoadingCatalog) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(220.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(modifier = Modifier.size(36.dp))
-            Spacer(Modifier.height(10.dp))
-            Text(
-              text = "جاري جلب قائمة المؤذنين...",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      } else if (filteredGroups.isEmpty()) {
+      filteredGroups.isEmpty() -> {
         Column(
           modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 180.dp)
-            .padding(vertical = 20.dp),
+            .align(Alignment.Center)
+            .padding(20.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.Center,
         ) {
           Text(
             text = when {
               onlyDownloaded -> "لا توجد تسجيلات محمّلة بعد"
-              groups.isEmpty() -> "لم تتوفر قائمة المؤذنين حالياً"
+              !hasAnyGroups -> "لم تتوفر قائمة المؤذنين حالياً"
               else -> "لا توجد نتائج مطابقة للبحث"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          if (groups.isEmpty() && !onlyDownloaded) {
+          if (!hasAnyGroups && !onlyDownloaded) {
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = { loadCatalog(forceRefresh = true) }) {
+            OutlinedButton(
+              onClick = onRetry,
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
               Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
               Text("إعادة المحاولة")
             }
           }
         }
-      } else {
-        LazyColumn(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(filteredGroups, key = { it.id }) { group ->
-            val isExpanded = expandedGroups[group.id] == true
-            val isGroupSelected = activeConfigIds.contains(group.id) ||
-              group.recordings.any { activeConfigIds.contains(it.id) }
+      }
+      else -> content()
+    }
+  }
+}
 
-            MuezzinGroupCard(
-              group = group,
-              isExpanded = isExpanded,
-              isSelected = isGroupSelected,
-              activeRecordingId = activeRecording?.id,
-              isBufferingPreview = isBufferingPreview,
-              isPlayingPreview = isPlayingPreview,
-              selectingRecordingId = selectingRecordingId,
-              activeConfigIds = activeConfigIds,
-              downloadedMap = downloadedStateSnapshot,
-              downloadProgressMap = downloadProgressMap.toMap(),
-              onToggleExpand = {
-                expandedGroups[group.id] = !isExpanded
-              },
-              onPlayRecording = { rec -> togglePlayRecording(group, rec) },
-              onDownloadRecording = { rec -> triggerDownload(rec) },
-              onDeleteRecording = { rec -> triggerDelete(rec) },
-              onSelectRecording = { rec -> handleSelectRecording(group, rec) },
-            )
+@Composable
+private fun PreviewPlayerBar(
+  recording: AdhanRecordingItem,
+  groupName: String,
+  isBuffering: Boolean,
+  isPlaying: Boolean,
+  positionMs: Int,
+  durationMs: Int,
+  isUserSeeking: Boolean,
+  seekSliderMs: Float,
+  onStartSeek: (Float) -> Unit,
+  onFinishSeek: () -> Unit,
+  onSeekDelta: (Int) -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onStop: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("muadhin_preview_player_bar"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = groupName,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "${recording.arabicTitle} — ${recording.fileName}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        IconButton(
+          onClick = onStop,
+          modifier = Modifier.size(48.dp),
+        ) {
+          Icon(Icons.Filled.Stop, contentDescription = "إيقاف المعاينة")
+        }
+      }
+
+      val dur = durationMs.coerceAtLeast(0)
+      val sliderMax = dur.coerceAtLeast(1).toFloat()
+      val sliderVal = if (isUserSeeking) {
+        seekSliderMs.coerceIn(0f, sliderMax)
+      } else {
+        positionMs.coerceIn(0, dur).toFloat()
+      }
+
+      Slider(
+        value = sliderVal,
+        onValueChange = onStartSeek,
+        onValueChangeFinished = onFinishSeek,
+        valueRange = 0f..sliderMax,
+        enabled = dur > 0 && !isBuffering,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = formatMmSsArabic(positionMs),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          IconButton(
+            onClick = { onSeekDelta(-10_000) },
+            enabled = dur > 0 && !isBuffering,
+            modifier = Modifier.size(48.dp),
+          ) {
+            Icon(Icons.Filled.Replay10, contentDescription = "تأخير ١٠ ثوانٍ")
+          }
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+              .size(48.dp)
+              .clip(CircleShape)
+              .clickable(onClick = onTogglePlayPause),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              if (isBuffering) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(22.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              } else {
+                Icon(
+                  imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                  contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                  tint = MaterialTheme.colorScheme.onPrimary,
+                )
+              }
+            }
+          }
+          IconButton(
+            onClick = { onSeekDelta(10_000) },
+            enabled = dur > 0 && !isBuffering,
+            modifier = Modifier.size(48.dp),
+          ) {
+            Icon(Icons.Filled.Forward10, contentDescription = "تقديم ١٠ ثوانٍ")
           }
         }
+        Text(
+          text = formatMmSsArabic(dur),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
     }
   }
 }
+
+@Composable
+private fun MuezzinAdhanTypeBadge(group: MuezzinGroup) {
+  val badgeText = when {
+    group.hasFajr && group.hasNonFajr -> "فجر وصلوات أخرى"
+    group.hasFajr -> "فجر"
+    else -> "صلوات أخرى"
+  }
+  Surface(
+    shape = RoundedCornerShape(6.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer,
+  ) {
+    Text(
+      text = badgeText,
+      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+      color = MaterialTheme.colorScheme.onSecondaryContainer,
+      modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+  }
+}
+
+private fun buildMuezzinMetaLine(group: MuezzinGroup): String {
+  val count = group.recordings.size
+  val countLabel = if (count == 1) {
+    "تسجيل واحد"
+  } else {
+    "${PrayerFormatters.toArabicIndicDigits(count)} تسجيلات"
+  }
+  return buildList {
+    if (group.countryAr.isNotBlank()) add(group.countryAr)
+    group.placeDetailAr?.takeIf { it.isNotBlank() && it != group.countryAr }?.let { add(it) }
+    add(countLabel)
+  }.joinToString(" • ")
+}
+
+@Composable
+private fun MuezzinGroupSummaryRow(
+  group: MuezzinGroup,
+  isSelected: Boolean,
+  isInspected: Boolean,
+  onClick: () -> Unit,
+) {
+  val cardBg = when {
+    isInspected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+    isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
+  }
+  val border = when {
+    isInspected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+  }
+
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = cardBg,
+    border = border,
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick)
+      .testTag("muadhin_group_${group.id}"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 60.dp)
+        .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = group.arabicName,
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontFamily = AmiriFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+          ),
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
+        )
+        if (isSelected) {
+          Icon(
+            imageVector = Icons.Filled.CheckCircle,
+            contentDescription = "مختار حالياً",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        MuezzinAdhanTypeBadge(group)
+      }
+      Spacer(Modifier.height(2.dp))
+      Text(
+        text = buildMuezzinMetaLine(group),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
 }
 
 @Composable
@@ -816,11 +1444,14 @@ private fun MuezzinGroupCard(
   activeConfigIds: Set<String>,
   downloadedMap: Map<String, Boolean>,
   downloadProgressMap: Map<String, Float>,
+  muezzinNotes: Map<String, String>,
+  recording404Counts: Map<String, Int>,
   onToggleExpand: () -> Unit,
   onPlayRecording: (AdhanRecordingItem) -> Unit,
   onDownloadRecording: (AdhanRecordingItem) -> Unit,
   onDeleteRecording: (AdhanRecordingItem) -> Unit,
   onSelectRecording: (AdhanRecordingItem) -> Unit,
+  onLongClickRecording: (AdhanRecordingItem) -> Unit,
 ) {
   val cardBg = if (isSelected) {
     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
@@ -876,36 +1507,13 @@ private fun MuezzinGroupCard(
                 modifier = Modifier.size(18.dp),
               )
             }
-            val badgeText = when {
-              group.hasFajr && group.hasNonFajr -> "فجر وصلوات أخرى"
-              group.hasFajr -> "فجر"
-              else -> "صلوات أخرى"
-            }
-            Surface(
-              shape = RoundedCornerShape(6.dp),
-              color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-              Text(
-                text = badgeText,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
-            }
+            MuezzinAdhanTypeBadge(group)
           }
 
           Spacer(Modifier.height(2.dp))
 
-          val count = group.recordings.size
-          val countLabel = if (count == 1) "تسجيل واحد" else "${PrayerFormatters.toArabicIndicDigits(count)} تسجيلات"
-          val placePart = buildList {
-            if (group.countryAr.isNotBlank()) add(group.countryAr)
-            group.placeDetailAr?.takeIf { it.isNotBlank() && it != group.countryAr }?.let { add(it) }
-            add(countLabel)
-          }.joinToString(" • ")
-
           Text(
-            text = placePart,
+            text = buildMuezzinMetaLine(group),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -933,24 +1541,23 @@ private fun MuezzinGroupCard(
             val isPlayingThis = activeRecordingId == rec.id
             val isDownloaded = downloadedMap[rec.id] == true
             val progress = downloadProgressMap[rec.id]
-            val isDownloading = progress != null
-            val isSelectingThis = selectingRecordingId == rec.id
-            val isRecSelected = activeConfigIds.contains(rec.id)
-
             RecordingRowItem(
               recording = rec,
               isPlayingThis = isPlayingThis,
               isBuffering = isPlayingThis && isBufferingPreview,
               isActivelyPlaying = isPlayingThis && isPlayingPreview,
               isDownloaded = isDownloaded,
-              isDownloading = isDownloading,
+              isDownloading = progress != null,
               downloadProgress = progress ?: 0f,
-              isSelecting = isSelectingThis,
-              isSelected = isRecSelected,
+              isSelecting = selectingRecordingId == rec.id,
+              isSelected = activeConfigIds.contains(rec.id),
+              has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
+              personalNote = muezzinNotes[rec.id],
               onPlay = { onPlayRecording(rec) },
               onDownload = { onDownloadRecording(rec) },
               onDelete = { onDeleteRecording(rec) },
               onSelect = { onSelectRecording(rec) },
+              onLongClickNote = { onLongClickRecording(rec) },
             )
           }
         }
@@ -959,6 +1566,7 @@ private fun MuezzinGroupCard(
   }
 }
 
+@kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecordingRowItem(
   recording: AdhanRecordingItem,
@@ -970,17 +1578,20 @@ private fun RecordingRowItem(
   downloadProgress: Float,
   isSelecting: Boolean,
   isSelected: Boolean,
+  has404Warning: Boolean,
+  personalNote: String?,
   onPlay: () -> Unit,
   onDownload: () -> Unit,
   onDelete: () -> Unit,
   onSelect: () -> Unit,
+  onLongClickNote: () -> Unit,
 ) {
   Surface(
     shape = RoundedCornerShape(12.dp),
     color = if (isSelected) {
       MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     } else {
-      MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+      MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
     },
     border = BorderStroke(
       width = if (isSelected) 1.2.dp else 1.dp,
@@ -992,6 +1603,12 @@ private fun RecordingRowItem(
     ),
     modifier = Modifier
       .fillMaxWidth()
+      .clip(RoundedCornerShape(12.dp))
+      .combinedClickable(
+        onClick = {},
+        onLongClick = onLongClickNote,
+        onLongClickLabel = "إضافة أو تعديل ملاحظة شخصية",
+      )
       .testTag("muadhin_recording_${recording.id}"),
   ) {
     Column(
@@ -1032,11 +1649,38 @@ private fun RecordingRowItem(
         }
 
         Column(modifier = Modifier.weight(1f)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = recording.arabicTitle,
+              style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (has404Warning) {
+              Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+              ) {
+                Text(
+                  text = "غير متاح",
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+              }
+            }
+          }
+          // Exact fileName subtitle for transparent attribution & file identity verification
           Text(
-            text = recording.arabicTitle,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
+            text = recording.fileName,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
           val sizeLabel = formatBytesArabic(recording.sizeBytes)
@@ -1106,6 +1750,37 @@ private fun RecordingRowItem(
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
             maxLines = 1,
           )
+        }
+      }
+
+      if (!personalNote.isNullOrBlank()) {
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onLongClickNote),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.StickyNote2,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.size(15.dp),
+            )
+            Text(
+              text = personalNote,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
 

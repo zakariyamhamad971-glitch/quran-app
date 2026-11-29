@@ -114,6 +114,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.RecitationRange
 import com.example.data.audio.ReciterMoshafStyle
 import com.example.data.audio.VerifiedReciter
+import com.example.data.prayer.PrayerAlarmConfig
+import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerType
 import com.example.data.prefs.BackgroundTheme
 import com.example.data.prefs.PageViewMode
@@ -129,6 +131,7 @@ import com.example.ui.components.CompactRecitersPopup
 import com.example.ui.components.CreditsAndIntegrityDialog
 import com.example.ui.components.FullScreenQuranIndex
 import com.example.ui.components.InsightsSourceFilter
+import com.example.ui.components.MuadhinPickerSheet
 import com.example.ui.components.MushafPageFrame
 import com.example.ui.components.MushafSelectorScreen
 import com.example.ui.components.MushafsManagerScreen
@@ -227,6 +230,8 @@ private fun ReaderScreenContent(
   var showRecitersManager by rememberSaveable { mutableStateOf(false) }
   var showTafsirManager by rememberSaveable { mutableStateOf(false) }
   var showAdhanSettingsSheet by rememberSaveable { mutableStateOf(false) }
+  var showMuadhinsSheetFromSettings by rememberSaveable { mutableStateOf(false) }
+  var muadhinsTargetPrayerFromSettings by rememberSaveable { mutableStateOf<PrayerType?>(null) }
   var editingAdhanPrayer by rememberSaveable { mutableStateOf<PrayerType?>(null) }
   var downloadReciterKey by rememberSaveable { mutableStateOf<String?>(null) }
   var showTajweedLegend by remember { mutableStateOf(false) }
@@ -585,8 +590,11 @@ private fun ReaderScreenContent(
         surahs = uiState.surahs,
         juzs = uiState.juzs,
         juzsLoading = uiState.juzsLoading,
+        juzQuarters = uiState.juzQuarters,
+        juzQuartersLoading = uiState.juzQuartersLoading,
         bookmarks = uiState.bookmarks,
         ayahBookmarks = uiState.ayahBookmarks,
+        recentPages = uiState.recentPages,
         currentPage = uiState.currentPage,
         isDarkTheme = isDarkTheme,
         activeReciterFlow = viewModel.activeReciterFlow,
@@ -768,7 +776,7 @@ private fun ReaderScreenContent(
       )
     }
 
-    if (showAdhanSettingsSheet) {
+    if (showAdhanSettingsSheet && !showMuadhinsSheetFromSettings) {
       val prayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
       AdhanAlarmsManagementSheet(
         adhanSettings = prayerUiState.adhanSettings,
@@ -781,8 +789,17 @@ private fun ReaderScreenContent(
         onToggleShortAlertOnly = prayerViewModel::setAdhanShortAlertOnly,
         onSelectBackground = prayerViewModel::setAdhanBackground,
         onEditPrayerSound = { editingAdhanPrayer = it },
+        onOpenMuadhinLibrary = {
+          muadhinsTargetPrayerFromSettings = null
+          showMuadhinsSheetFromSettings = true
+        },
         onSavePrayerConfig = prayerViewModel::updatePrayerAlarmConfig,
         onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
+        muezzinNotes = prayerUiState.muezzinNotes,
+        recording404Counts = prayerUiState.muezzin404Counts,
+        onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+        onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+        onClear404Failure = prayerViewModel::clearMuezzin404Failure,
         onUpdateIqamaConfig = prayerViewModel::updateIqamaConfig,
         onTestAdhanNow = { prayerViewModel.startTestAdhan10s() },
         onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
@@ -800,20 +817,72 @@ private fun ReaderScreenContent(
       )
     }
 
-    editingAdhanPrayer?.let { targetPrayer ->
+    if (!showMuadhinsSheetFromSettings) {
+      editingAdhanPrayer?.let { targetPrayer ->
+        val prayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
+        PrayerSoundConfigSheet(
+          prayerType = targetPrayer,
+          currentConfig = prayerUiState.adhanSettings.configFor(targetPrayer),
+          isTestPlaying = prayerUiState.isTestAdhanPlaying,
+          muezzinNotes = prayerUiState.muezzinNotes,
+          recording404Counts = prayerUiState.muezzin404Counts,
+          onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+          onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+          onClear404Failure = prayerViewModel::clearMuezzin404Failure,
+          onOpenMuadhinLibrary = {
+            muadhinsTargetPrayerFromSettings = targetPrayer
+            showMuadhinsSheetFromSettings = true
+          },
+          onSaveConfig = { cfg -> prayerViewModel.updatePrayerAlarmConfig(targetPrayer, cfg) },
+          onApplyToAllPrayers = { cfg -> prayerViewModel.applyAlarmConfigToAllPrayers(cfg) },
+          onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
+          onTestAdhanNow = { cfg ->
+            prayerViewModel.startTestAdhan10s(prayerType = targetPrayer, configOverride = cfg)
+          },
+          onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
+          onDismiss = { editingAdhanPrayer = null },
+        )
+      }
+    }
+
+    if (showMuadhinsSheetFromSettings) {
       val prayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
-      PrayerSoundConfigSheet(
-        prayerType = targetPrayer,
-        currentConfig = prayerUiState.adhanSettings.configFor(targetPrayer),
-        isTestPlaying = prayerUiState.isTestAdhanPlaying,
-        onSaveConfig = { cfg -> prayerViewModel.updatePrayerAlarmConfig(targetPrayer, cfg) },
-        onApplyToAllPrayers = { cfg -> prayerViewModel.applyAlarmConfigToAllPrayers(cfg) },
-        onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
-        onTestAdhanNow = { cfg ->
-          prayerViewModel.startTestAdhan10s(prayerType = targetPrayer, configOverride = cfg)
+      val selectedIds = remember(prayerUiState.adhanSettings) {
+        PrayerType.entries.mapNotNull { t ->
+          val cfg = prayerUiState.adhanSettings.configFor(t)
+          cfg.muezzinGroupId ?: cfg.muezzinId
+        }.toSet()
+      }
+      MuadhinPickerSheet(
+        prayerType = muadhinsTargetPrayerFromSettings,
+        currentConfig = muadhinsTargetPrayerFromSettings?.let { prayerUiState.adhanSettings.configFor(it) } ?: PrayerAlarmConfig(),
+        selectedMuezzinIds = selectedIds,
+        muezzinNotes = prayerUiState.muezzinNotes,
+        recording404Counts = prayerUiState.muezzin404Counts,
+        onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+        onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+        onClear404Failure = prayerViewModel::clearMuezzin404Failure,
+        onSelectForPrayer = { targetPrayer, group, rec ->
+          prayerViewModel.updatePrayerAlarmConfig(
+            targetPrayer,
+            PrayerAlarmConfig(
+              mode = PrayerAlarmMode.MUEZZIN,
+              muezzinId = rec.id,
+              muezzinGroupId = group.id,
+              recordingFileName = rec.fileName,
+              recordingSizeBytes = rec.sizeBytes,
+              customDisplayName = group.arabicName,
+              customUri = rec.primaryUrl,
+            ),
+          )
         },
-        onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
-        onDismiss = { editingAdhanPrayer = null },
+        onSelectForAllPrayers = { group, rec ->
+          prayerViewModel.applyMuezzinToAllPrayersWithFajrPreference(group, rec)
+        },
+        onDismiss = {
+          showMuadhinsSheetFromSettings = false
+          muadhinsTargetPrayerFromSettings = null
+        },
       )
     }
 
@@ -964,9 +1033,11 @@ private fun ReaderScreenContent(
       verseInsightsStateFlow = viewModel.verseInsightsState,
       tafsirCatalogStateFlow = viewModel.tafsirCatalogState,
       checkedTafsirIdsFlow = viewModel.checkedTafsirEditionIdsState,
+      tafsirFontSizeSpFlow = viewModel.tafsirFontSizeSpState,
       surahsById = surahsById,
       initialSourceFilter = insightsInitialFilter,
       onToggleSourceChecked = remember(viewModel) { { id, checked -> viewModel.toggleTafsirSourceChecked(id, checked) } },
+      onChangeTafsirFontSizeSp = remember(viewModel) { { sizeSp -> viewModel.setTafsirFontSizeSp(sizeSp) } },
       onOpenTafsirManager = remember(viewModel) {
         {
           viewModel.ensureTafsirCatalogLoaded()
@@ -1395,9 +1466,11 @@ private fun ReaderVerseInsightsHost(
   verseInsightsStateFlow: StateFlow<VerseInsightsUiState>,
   tafsirCatalogStateFlow: StateFlow<com.example.data.quran.TafsirCatalogUiState>,
   checkedTafsirIdsFlow: StateFlow<Set<String>>,
+  tafsirFontSizeSpFlow: StateFlow<Float>,
   surahsById: Map<Int, SurahMeta>,
   initialSourceFilter: InsightsSourceFilter,
   onToggleSourceChecked: (String, Boolean) -> Unit,
+  onChangeTafsirFontSizeSp: (Float) -> Unit,
   onOpenTafsirManager: () -> Unit,
   onPlaySingleAyah: (Int, Int) -> Unit,
   onPlayFromAyah: (Int, Int) -> Unit,
@@ -1410,11 +1483,14 @@ private fun ReaderVerseInsightsHost(
   val state by verseInsightsStateFlow.collectAsStateWithLifecycle()
   val catalog by tafsirCatalogStateFlow.collectAsStateWithLifecycle()
   val checkedIds by checkedTafsirIdsFlow.collectAsStateWithLifecycle()
+  val tafsirFontSizeSp by tafsirFontSizeSpFlow.collectAsStateWithLifecycle()
   VerseInsightsSheet(
     state = state,
     surahsById = surahsById,
     downloadedSources = catalog.downloadedEditions,
     checkedEditionIds = checkedIds,
+    tafsirFontSizeSp = tafsirFontSizeSp,
+    onChangeTafsirFontSizeSp = onChangeTafsirFontSizeSp,
     onToggleSourceChecked = onToggleSourceChecked,
     onOpenTafsirManager = onOpenTafsirManager,
     onPlaySingleAyah = onPlaySingleAyah,

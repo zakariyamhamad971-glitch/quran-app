@@ -58,6 +58,8 @@ data class PrayerTimesUiState(
   val locationPermissionDenied: Boolean = false,
   val locationUnavailable: Boolean = false,
   val hasLocationPermission: Boolean = false,
+  val muezzinNotes: Map<String, String> = emptyMap(),
+  val muezzin404Counts: Map<String, Int> = emptyMap(),
 )
 
 class PrayerTimesViewModel(application: Application) : AndroidViewModel(application) {
@@ -389,6 +391,24 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  fun saveMuezzinNote(recordingId: String, note: String) {
+    viewModelScope.launch {
+      preferences.saveMuezzinNote(recordingId, note)
+    }
+  }
+
+  fun recordMuezzin404Failure(recordingId: String) {
+    viewModelScope.launch {
+      preferences.recordMuezzin404(recordingId)
+    }
+  }
+
+  fun clearMuezzin404Failure(recordingId: String) {
+    viewModelScope.launch {
+      preferences.clearMuezzin404(recordingId)
+    }
+  }
+
   fun startTestAdhan10s(
     prayerType: PrayerType = PrayerType.FAJR,
     configOverride: PrayerAlarmConfig? = null,
@@ -523,6 +543,8 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
         todayDateKey = todayKey,
         displayedDateKey = selectedKey,
         checkedPrayerKeysToday = checkedToday,
+        muezzinNotes = persisted.muezzinNotes,
+        muezzin404Counts = persisted.muezzin404Counts,
       )
     }
 
@@ -539,6 +561,8 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
         todayDateKey = snapshot.todayDateKey,
         displayedDateKey = snapshot.displayedDateKey,
         checkedPrayerKeysToday = snapshot.checkedPrayerKeysToday,
+        muezzinNotes = snapshot.muezzinNotes,
+        muezzin404Counts = snapshot.muezzin404Counts,
         hasLocationPermission = locationHelper.hasCoarseLocationPermission(),
       )
     }
@@ -556,5 +580,7 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     val todayDateKey: String,
     val displayedDateKey: String,
     val checkedPrayerKeysToday: Set<String>,
+    val muezzinNotes: Map<String, String>,
+    val muezzin404Counts: Map<String, Int>,
   )
 }

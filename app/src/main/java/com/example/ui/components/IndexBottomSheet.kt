@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,11 +104,18 @@ import com.example.data.audio.VerifiedReciter
 import com.example.data.prefs.AyahBookmark
 import com.example.data.quran.AyahWordHit
 import com.example.data.quran.JuzMeta
+import com.example.data.quran.JuzQuarterMeta
 import com.example.data.quran.SurahMeta
 import com.example.data.quran.SurahSearchGroup
 import com.example.player.AudioMiniUiState
 import com.example.player.AudioPlaybackUiState
 import com.example.ui.theme.AmiriFontFamily
+import com.example.ui.theme.QabasatIndexDarkBg
+import com.example.ui.theme.QabasatIndexDarkDivider
+import com.example.ui.theme.QabasatIndexDarkMuted
+import com.example.ui.theme.QabasatIndexDarkSectionHeader
+import com.example.ui.theme.QabasatIndexDarkTopBar
+import com.example.ui.theme.QabasatIndexLightSectionHeader
 import com.example.viewmodel.QuranWordSearchUiState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -149,8 +157,11 @@ fun FullScreenQuranIndex(
   surahs: List<SurahMeta>,
   juzs: List<JuzMeta>,
   juzsLoading: Boolean,
+  juzQuarters: List<JuzQuarterMeta> = emptyList(),
+  juzQuartersLoading: Boolean = false,
   bookmarks: List<Int>,
   ayahBookmarks: List<AyahBookmark> = emptyList(),
+  recentPages: List<Int> = emptyList(),
   currentPage: Int,
   isDarkTheme: Boolean,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
@@ -216,15 +227,18 @@ fun FullScreenQuranIndex(
     }
   }
 
+  val indexBgColor = if (isDarkTheme) QabasatIndexDarkBg else MaterialTheme.colorScheme.background
+  val indexTopBarColor = if (isDarkTheme) QabasatIndexDarkTopBar else MaterialTheme.colorScheme.surface
+
   Surface(
     modifier = modifier.fillMaxSize(),
-    color = MaterialTheme.colorScheme.background,
+    color = indexBgColor,
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
       // Compact Top Bar (content row strictly <= 48.dp)
       Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        color = indexTopBarColor,
+        tonalElevation = if (isDarkTheme) 0.dp else 1.dp,
         modifier = Modifier
           .fillMaxWidth()
           .windowInsetsPadding(WindowInsets.statusBars),
@@ -530,9 +544,13 @@ fun FullScreenQuranIndex(
           surahs = surahs,
           juzs = juzs,
           juzsLoading = juzsLoading,
+          juzQuarters = juzQuarters,
+          juzQuartersLoading = juzQuartersLoading,
           bookmarks = bookmarks,
           ayahBookmarks = ayahBookmarks,
+          recentPages = recentPages,
           currentPage = currentPage,
+          isDarkTheme = isDarkTheme,
           activeReciterFlow = activeReciterFlow,
           downloadedKeys = downloadedKeys,
           downloadProgress = downloadProgress,
@@ -611,9 +629,13 @@ private fun QuranIndexContentHost(
   surahs: List<SurahMeta>,
   juzs: List<JuzMeta>,
   juzsLoading: Boolean,
+  juzQuarters: List<JuzQuarterMeta>,
+  juzQuartersLoading: Boolean,
   bookmarks: List<Int>,
   ayahBookmarks: List<AyahBookmark>,
+  recentPages: List<Int>,
   currentPage: Int,
+  isDarkTheme: Boolean,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -632,9 +654,13 @@ private fun QuranIndexContentHost(
   QuranIndexContent(
     surahs = surahs,
     juzs = juzs,
+    juzQuarters = juzQuarters,
+    juzQuartersLoading = juzQuartersLoading,
     bookmarks = bookmarks,
     ayahBookmarks = ayahBookmarks,
+    recentPages = recentPages,
     currentPage = currentPage,
+    isDarkTheme = isDarkTheme,
     activeReciter = activeReciter,
     downloadedKeys = downloadedKeys,
     downloadProgress = downloadProgress,
@@ -1513,9 +1539,13 @@ fun IndexBottomSheet(
 private fun QuranIndexContent(
   surahs: List<SurahMeta>,
   juzs: List<JuzMeta>,
+  juzQuarters: List<JuzQuarterMeta> = emptyList(),
+  juzQuartersLoading: Boolean = false,
   bookmarks: List<Int>,
   ayahBookmarks: List<AyahBookmark> = emptyList(),
+  recentPages: List<Int> = emptyList(),
   currentPage: Int,
+  isDarkTheme: Boolean = false,
   activeReciter: VerifiedReciter?,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -1534,39 +1564,53 @@ private fun QuranIndexContent(
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
   LaunchedEffect(selectedTab) {
-    if (selectedTab == 1) {
+    if (selectedTab == 1 || selectedTab == 2) {
       onSelectJuzTab()
     }
   }
 
   val surahsById = remember(surahs) { surahs.associateBy { it.id } }
+  val juzsByNumber = remember(juzs) { juzs.associateBy { it.juzNumber } }
+  val sortedJuzs = remember(juzs) { juzs.sortedBy { it.juzNumber } }
+  val quartersByJuz = remember(juzQuarters) { juzQuarters.groupBy { it.juzNumber } }
   val availableSurahSet = remember(activeReciter) {
     activeReciter?.availableSurahs?.toHashSet() ?: emptySet()
   }
   val onOpenSurahPage = remember(onJumpToPage) { { startPage: Int -> onJumpToPage(startPage) } }
 
+  val topBarColor = if (isDarkTheme) QabasatIndexDarkTopBar else MaterialTheme.colorScheme.surface
+  val sectionHeaderBg = if (isDarkTheme) QabasatIndexDarkSectionHeader else QabasatIndexLightSectionHeader
+  val dividerColor = if (isDarkTheme) QabasatIndexDarkDivider else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+  val mutedColor = if (isDarkTheme) QabasatIndexDarkMuted else MaterialTheme.colorScheme.onSurfaceVariant
+  val accentColor = MaterialTheme.colorScheme.primary
+
   Column(modifier = modifier.fillMaxWidth()) {
     val tabs = remember { listOf("سورة", "الجزء", "المرجعيات") }
     PrimaryTabRow(
       selectedTabIndex = selectedTab,
-      containerColor = MaterialTheme.colorScheme.surface,
+      containerColor = topBarColor,
+      contentColor = accentColor,
       modifier = Modifier
         .fillMaxWidth()
-        .height(40.dp),
+        .height(42.dp),
     ) {
       tabs.forEachIndexed { idx, label ->
         Tab(
           selected = selectedTab == idx,
           onClick = { selectedTab = idx },
+          selectedContentColor = accentColor,
+          unselectedContentColor = mutedColor,
           text = {
             Text(
               text = label,
-              style = MaterialTheme.typography.labelLarge,
+              style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
+              ),
               maxLines = 1,
             )
           },
           modifier = Modifier
-            .height(40.dp)
+            .height(42.dp)
             .testTag("index_tab_$idx"),
         )
       }
@@ -1595,35 +1639,282 @@ private fun QuranIndexContent(
               onDownload = onDownloadSurah,
               onDeleteDownload = onDeleteDownloadedSurah,
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            HorizontalDivider(color = dividerColor)
           }
         }
       }
 
-        1 -> {
-          if (juzsLoading && juzs.isEmpty()) {
-            Box(
-              modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-              contentAlignment = Alignment.Center,
-            ) {
-              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+      1 -> {
+        if (juzQuarters.isEmpty() && (juzQuartersLoading || (juzsLoading && juzs.isEmpty()))) {
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              CircularProgressIndicator(color = accentColor)
+              Spacer(Modifier.height(10.dp))
+              Text(
+                text = "جاري تحميل فهرس الأجزاء والأرباع...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = mutedColor,
+              )
             }
-          } else {
-            LazyColumn(
-              modifier = Modifier.weight(1f),
-              contentPadding = PaddingValues(bottom = bottomExtraPadding),
-            ) {
-              items(juzs, key = { it.juzNumber }, contentType = { "juz_row" }) { juz ->
-                val startSurahName = surahsById[juz.firstSurahId]?.nameArabic.orEmpty()
+          }
+        } else if (juzQuarters.isNotEmpty()) {
+          LazyColumn(
+            modifier = Modifier
+              .weight(1f)
+              .testTag("juz_quarters_list"),
+            contentPadding = PaddingValues(bottom = bottomExtraPadding),
+          ) {
+            for (juzNum in 1..30) {
+              val quarters = quartersByJuz[juzNum].orEmpty()
+              val startPage = juzsByNumber[juzNum]?.startPage
+                ?: quarters.firstOrNull()?.pageNumber
+                ?: 1
+
+              item(key = "juz_header_$juzNum", contentType = "juz_header") {
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 58.dp)
-                    .clickable { onJumpToPage(juz.startPage) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .testTag("juz_row_${juz.juzNumber}"),
+                    .background(sectionHeaderBg)
+                    .clickable { onJumpToPage(startPage) }
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .testTag("juz_header_$juzNum"),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = "الجزء ${toArabicIndicDigits(juzNum)}",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                      fontWeight = FontWeight.Medium,
+                    ),
+                    color = mutedColor,
+                  )
+                  Text(
+                    text = toArabicIndicDigits(startPage),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = mutedColor,
+                  )
+                }
+              }
+
+              items(
+                items = quarters,
+                key = { "rub_${it.rubNumber}" },
+                contentType = { "juz_quarter_row" },
+              ) { quarter ->
+                val surahName = surahsById[quarter.surahId]?.nameArabic.orEmpty()
+                JuzQuarterRow(
+                  quarter = quarter,
+                  surahName = surahName,
+                  accentColor = accentColor,
+                  mutedColor = mutedColor,
+                  isDarkTheme = isDarkTheme,
+                  onClick = { onJumpToPage(quarter.pageNumber) },
+                )
+                HorizontalDivider(color = dividerColor)
+              }
+            }
+          }
+        } else {
+          LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = bottomExtraPadding),
+          ) {
+            items(juzs, key = { it.juzNumber }, contentType = { "juz_row" }) { juz ->
+              val startSurahName = surahsById[juz.firstSurahId]?.nameArabic.orEmpty()
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 58.dp)
+                  .clickable { onJumpToPage(juz.startPage) }
+                  .padding(horizontal = 14.dp, vertical = 8.dp)
+                  .testTag("juz_row_${juz.juzNumber}"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Box(
+                    modifier = Modifier
+                      .size(34.dp)
+                      .background(accentColor, CircleShape),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = toArabicIndicDigits(juz.juzNumber),
+                      style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                      color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                  }
+                  Spacer(Modifier.width(12.dp))
+                  Column {
+                    Text(
+                      text = "الجزء ${toArabicIndicDigits(juz.juzNumber)}",
+                      style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
+                    )
+                    if (startSurahName.isNotBlank()) {
+                      Text(
+                        text = "سورة $startSurahName، آية ${toArabicIndicDigits(juz.firstAyah)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                }
+                Text(
+                  text = toArabicIndicDigits(juz.startPage),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = mutedColor,
+                )
+              }
+              HorizontalDivider(color = dividerColor)
+            }
+          }
+        }
+      }
+
+      else -> {
+        LazyColumn(
+          modifier = Modifier.weight(1f),
+          contentPadding = PaddingValues(bottom = bottomExtraPadding),
+        ) {
+          if (recentPages.isNotEmpty()) {
+            item(key = "recent_pages_header", contentType = "section_header") {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .background(sectionHeaderBg)
+                  .padding(horizontal = 14.dp, vertical = 9.dp)
+                  .testTag("recent_pages_header"),
+              ) {
+                Text(
+                  text = "آخر المتصفحات",
+                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                  color = mutedColor,
+                )
+              }
+            }
+            items(
+              items = recentPages,
+              key = { "recent_page_$it" },
+              contentType = { "recent_page_row" },
+            ) { page ->
+              val surahName = remember(page, surahs) {
+                surahs.firstOrNull { page in it.startPage..it.endPage }?.nameArabic
+                  ?: surahs.lastOrNull { it.startPage <= page }?.nameArabic.orEmpty()
+              }
+              val juzNum = remember(page, sortedJuzs, quartersByJuz) {
+                quartersByJuz.values.flatten()
+                  .lastOrNull { it.pageNumber <= page }?.juzNumber
+                  ?: sortedJuzs.lastOrNull { it.startPage <= page }?.juzNumber
+              }
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 64.dp)
+                  .clickable { onJumpToPage(page) }
+                  .padding(horizontal = 14.dp, vertical = 10.dp)
+                  .testTag("recent_page_row_$page"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Bookmark,
+                    contentDescription = null,
+                    tint = if (isDarkTheme) Color.White else accentColor,
+                    modifier = Modifier.size(22.dp),
+                  )
+                  Spacer(Modifier.width(14.dp))
+                  Column {
+                    Text(
+                      text = if (surahName.isNotBlank()) "سورة $surahName" else "صفحة ${toArabicIndicDigits(page)}",
+                      style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = AmiriFontFamily,
+                        fontSize = 17.sp,
+                      ),
+                      color = MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = if (juzNum != null) {
+                        "صفحة ${toArabicIndicDigits(page)}، جزء ${toArabicIndicDigits(juzNum)}"
+                      } else {
+                        "صفحة ${toArabicIndicDigits(page)}"
+                      },
+                      style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                      color = mutedColor,
+                      maxLines = 1,
+                    )
+                  }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                  text = toArabicIndicDigits(page),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = mutedColor,
+                )
+              }
+              HorizontalDivider(color = dividerColor)
+            }
+          }
+
+          if (bookmarks.isEmpty() && ayahBookmarks.isEmpty() && recentPages.isEmpty()) {
+            item(key = "empty_bookmarks", contentType = "empty_state") {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 32.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "لا توجد علامات مرجعية مضافة بعد.\nاضغط على أي آية لحفظها أو على أيقونة العلامة أسفل أي صفحة.",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = mutedColor,
+                )
+              }
+            }
+          } else {
+            if (ayahBookmarks.isNotEmpty()) {
+              item(key = "ayah_bookmarks_header", contentType = "section_header") {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .background(sectionHeaderBg)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                  Text(
+                    text = "مرجعيات الآيات",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = accentColor,
+                  )
+                }
+              }
+              items(
+                items = ayahBookmarks,
+                key = { "ayah_${it.verseKey}" },
+                contentType = { "ayah_bookmark_row" },
+              ) { ab ->
+                val surahName = surahsById[ab.surahId]?.nameArabic.orEmpty()
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .clickable { onJumpToVerse(ab.verseKey, ab.pageNumber) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("ayah_bookmark_row_${ab.verseKey}"),
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1631,235 +1922,110 @@ private fun QuranIndexContent(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                   ) {
-                    Box(
-                      modifier = Modifier
-                        .size(32.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Text(
-                        text = toArabicIndicDigits(juz.juzNumber),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                      )
-                    }
-                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                      imageVector = Icons.Filled.Bookmark,
+                      contentDescription = null,
+                      tint = accentColor,
+                      modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
                     Column {
                       Text(
-                        text = "الجزء ${toArabicIndicDigits(juz.juzNumber)}",
+                        text = "سورة $surahName • الآية ${toArabicIndicDigits(ab.ayahNumber)}",
                         style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
                       )
-                      if (startSurahName.isNotBlank()) {
+                      Text(
+                        text = "صفحة ${toArabicIndicDigits(ab.pageNumber)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                      )
+                    }
+                  }
+                  IconButton(
+                    onClick = { onRemoveAyahBookmark(ab.surahId, ab.ayahNumber) },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.DeleteOutline,
+                      contentDescription = "حذف مرجعية الآية",
+                      tint = mutedColor,
+                      modifier = Modifier.size(20.dp),
+                    )
+                  }
+                }
+                HorizontalDivider(color = dividerColor)
+              }
+            }
+
+            if (bookmarks.isNotEmpty()) {
+              item(key = "page_bookmarks_header", contentType = "section_header") {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .background(sectionHeaderBg)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                  Text(
+                    text = "مرجعيات الصفحات",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = accentColor,
+                  )
+                }
+              }
+              items(bookmarks, key = { "page_bm_$it" }, contentType = { "bookmark_row" }) { page ->
+                val surahsOnPage = remember(page, surahs) {
+                  surahs.filter { page in it.startPage..it.endPage }
+                    .joinToString(" • ") { it.nameArabic }
+                }
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .clickable { onJumpToPage(page) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Bookmark,
+                      contentDescription = null,
+                      tint = accentColor,
+                      modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                      Text(
+                        text = "صفحة ${toArabicIndicDigits(page)}",
+                        style = MaterialTheme.typography.titleSmall,
+                      )
+                      if (surahsOnPage.isNotBlank()) {
                         Text(
-                          text = "يبدأ من سورة $startSurahName (آية ${toArabicIndicDigits(juz.firstAyah)})",
+                          text = "سورة $surahsOnPage",
                           style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          color = mutedColor,
                           maxLines = 1,
                           overflow = TextOverflow.Ellipsis,
                         )
                       }
                     }
                   }
-                  Text(
-                    text = "ص ${toArabicIndicDigits(juz.startPage)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-              }
-            }
-          }
-        }
-
-        else -> {
-          LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = bottomExtraPadding),
-          ) {
-            item(key = "last_read_banner", contentType = "banner") {
-              Surface(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 12.dp, vertical = 6.dp)
-                  .clip(RoundedCornerShape(10.dp))
-                  .clickable { onJumpToPage(currentPage) },
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.History,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Spacer(Modifier.width(10.dp))
-                  Column {
-                    Text(
-                      text = "آخر موضع قراءة محفوظ تلقائياً",
-                      style = MaterialTheme.typography.titleSmall,
-                      color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Text(
-                      text = "الصفحة ${toArabicIndicDigits(currentPage)}",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                  }
-                }
-              }
-            }
-
-            if (bookmarks.isEmpty() && ayahBookmarks.isEmpty()) {
-              item(key = "empty_bookmarks", contentType = "empty_state") {
-                Box(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 32.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Text(
-                    text = "لا توجد علامات مرجعية مضافة بعد.\nاضغط على أي آية لحفظها أو على أيقونة العلامة أسفل أي صفحة.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-              }
-            } else {
-              if (ayahBookmarks.isNotEmpty()) {
-                item(key = "ayah_bookmarks_header", contentType = "section_header") {
-                  Text(
-                    text = "مرجعيات الآيات",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                  )
-                }
-                items(
-                  items = ayahBookmarks,
-                  key = { "ayah_${it.verseKey}" },
-                  contentType = { "ayah_bookmark_row" },
-                ) { ab ->
-                  val surahName = surahsById[ab.surahId]?.nameArabic.orEmpty()
-                  Row(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .heightIn(min = 58.dp)
-                      .clickable { onJumpToVerse(ab.verseKey, ab.pageNumber) }
-                      .padding(horizontal = 12.dp, vertical = 6.dp)
-                      .testTag("ayah_bookmark_row_${ab.verseKey}"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                  IconButton(
+                    onClick = { onRemoveBookmark(page) },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
                   ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      modifier = Modifier.weight(1f),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Filled.Bookmark,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                      )
-                      Spacer(Modifier.width(10.dp))
-                      Column {
-                        Text(
-                          text = "سورة $surahName • الآية ${toArabicIndicDigits(ab.ayahNumber)}",
-                          style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
-                        )
-                        Text(
-                          text = "صفحة ${toArabicIndicDigits(ab.pageNumber)}",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                      }
-                    }
-                    IconButton(
-                      onClick = { onRemoveAyahBookmark(ab.surahId, ab.ayahNumber) },
-                      modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "حذف مرجعية الآية",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
-                  }
-                  HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                }
-              }
-
-              if (bookmarks.isNotEmpty()) {
-                if (ayahBookmarks.isNotEmpty()) {
-                  item(key = "page_bookmarks_header", contentType = "section_header") {
-                    Text(
-                      text = "مرجعيات الصفحات",
-                      style = MaterialTheme.typography.labelLarge,
-                      color = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    Icon(
+                      imageVector = Icons.Filled.DeleteOutline,
+                      contentDescription = "حذف العلامة المرجعية",
+                      tint = mutedColor,
+                      modifier = Modifier.size(20.dp),
                     )
                   }
                 }
-                items(bookmarks, key = { it }, contentType = { "bookmark_row" }) { page ->
-                  val surahsOnPage = remember(page, surahs) {
-                    surahs.filter { page in it.startPage..it.endPage }
-                      .joinToString(" • ") { it.nameArabic }
-                  }
-                  Row(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .heightIn(min = 58.dp)
-                      .clickable { onJumpToPage(page) }
-                      .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      modifier = Modifier.weight(1f),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Filled.Bookmark,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(20.dp),
-                      )
-                      Spacer(Modifier.width(10.dp))
-                      Column {
-                        Text(
-                          text = "صفحة ${toArabicIndicDigits(page)}",
-                          style = MaterialTheme.typography.titleSmall,
-                        )
-                        if (surahsOnPage.isNotBlank()) {
-                          Text(
-                            text = "سورة $surahsOnPage",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                          )
-                        }
-                      }
-                    }
-                    IconButton(
-                      onClick = { onRemoveBookmark(page) },
-                      modifier = Modifier.minimumInteractiveComponentSize(),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "حذف العلامة المرجعية",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
-                  }
-                  HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                }
+                HorizontalDivider(color = dividerColor)
               }
             }
           }
@@ -1867,6 +2033,107 @@ private fun QuranIndexContent(
       }
     }
   }
+}
+
+@Composable
+private fun JuzQuarterRow(
+  quarter: JuzQuarterMeta,
+  surahName: String,
+  accentColor: Color,
+  mutedColor: Color,
+  isDarkTheme: Boolean,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 66.dp)
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 10.dp)
+      .testTag("juz_quarter_row_${quarter.rubNumber}"),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.weight(1f),
+    ) {
+      HizbQuarterBadge(
+        hizbNumber = quarter.hizbNumber,
+        quarterInHizb = quarter.quarterInHizb,
+        accentColor = accentColor,
+        isDarkTheme = isDarkTheme,
+      )
+      Spacer(Modifier.width(14.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = quarter.openingWords,
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontFamily = AmiriFontFamily,
+            fontSize = 17.sp,
+          ),
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = if (surahName.isNotBlank()) {
+            "سورة $surahName، آية ${toArabicIndicDigits(quarter.ayahNumber)}"
+          } else {
+            "آية ${toArabicIndicDigits(quarter.ayahNumber)}"
+          },
+          style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+          color = mutedColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    Spacer(Modifier.width(10.dp))
+    Text(
+      text = toArabicIndicDigits(quarter.pageNumber),
+      style = MaterialTheme.typography.bodyMedium,
+      color = mutedColor,
+    )
+  }
+}
+
+@Composable
+private fun HizbQuarterBadge(
+  hizbNumber: Int,
+  quarterInHizb: Int,
+  accentColor: Color,
+  isDarkTheme: Boolean,
+) {
+  if (quarterInHizb == 0) {
+    Box(
+      modifier = Modifier
+        .size(34.dp)
+        .background(accentColor, CircleShape),
+      contentAlignment = Alignment.Center,
+    ) {
+      Text(
+        text = toArabicIndicDigits(hizbNumber),
+        style = MaterialTheme.typography.labelLarge.copy(
+          fontWeight = FontWeight.Bold,
+          fontSize = 13.sp,
+        ),
+        color = MaterialTheme.colorScheme.onPrimary,
+      )
+    }
+  } else {
+    val trackAlpha = if (isDarkTheme) 0.28f else 0.22f
+    Canvas(modifier = Modifier.size(34.dp)) {
+      drawCircle(color = accentColor.copy(alpha = trackAlpha))
+      drawArc(
+        color = accentColor,
+        startAngle = -90f,
+        sweepAngle = -(quarterInHizb.coerceIn(1, 3) * 90f),
+        useCenter = true,
+      )
+    }
+  }
+}
 
 @Composable
 private fun SurahIndexRow(

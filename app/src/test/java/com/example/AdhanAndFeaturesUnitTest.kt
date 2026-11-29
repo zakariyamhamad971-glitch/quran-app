@@ -8,6 +8,8 @@ import com.example.data.audio.Mp3QuranRiwayatParser
 import com.example.data.prayer.AdhanAlarmScheduler
 import com.example.data.prayer.AdhanSettingsState
 import com.example.data.prayer.DailyPrayerTimesRecord
+import com.example.data.prayer.KiwifuAdhanParser
+import com.example.data.prayer.KiwifuRemoteFile
 import com.example.data.prayer.PrayerAlarmConfig
 import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerType
@@ -242,5 +244,59 @@ class AdhanAndFeaturesUnitTest {
     )
     // In Robolectric, default ringtone URI may or may not be populated, just assert no crash
     assertTrue(fallback == null || fallback.toString().isNotEmpty())
+  }
+
+  @Test
+  fun kiwifuParser_mustafaIsmailFirst_deduplicatesAndDoesNotCrossMerge() {
+    val files = listOf(
+      KiwifuRemoteFile("Abdul_Rahman_Al_Sudais_(عبد_الرحمن_السديس_-_الحرم_المكي).mp3", 120_000L),
+      KiwifuRemoteFile("Mohamed_Siddiq_Al_Minshawi_(محمد_صديق_المنشاوي_-_مصر).mp3", 110_000L),
+      KiwifuRemoteFile("Mahmoud_Khalil_Al_Hosary_(محمود_خليل_الحصري_-_مصر).mp3", 115_000L),
+      KiwifuRemoteFile("Mustafa_Al_Azzawi_(مصطفى_العزاوي_-_العراق).mp3", 95_000L),
+      KiwifuRemoteFile("Ismail_Al_Tamimi_(إسماعيل_التميمي).mp3", 98_000L),
+      KiwifuRemoteFile("Mostafa_Ismail_1_-Egypt(أذان_الشيخ_مصطفى_إسماعيل_-_مصر).mp3", 140_000L),
+      KiwifuRemoteFile("Mustafa_Ismail_2_Fajr(مصطفي_اسماعيل_-_الفجر).mp3", 150_000L),
+      KiwifuRemoteFile("moustafa_esmail_3.mp3", 130_000L),
+    )
+
+    val groups = KiwifuAdhanParser.parseListingToGroups(files)
+    assertEquals(6, groups.size)
+
+    val first = groups.first()
+    assertTrue(first.arabicName.contains("مصطفى") && first.arabicName.contains("إسماعيل"))
+    assertEquals(3, first.recordings.size)
+    assertTrue(first.hasFajr && first.hasNonFajr)
+
+    // Ensure unrelated مصطفى and إسماعيل stayed separate
+    assertTrue(groups.any { it.arabicName == "مصطفى العزاوي" && it.recordings.size == 1 })
+    assertTrue(groups.any { it.arabicName == "إسماعيل التميمي" && it.recordings.size == 1 })
+
+    // Verify priority order: مصطفى إسماعيل -> المنشاوي -> الحصري
+    assertTrue(groups[1].arabicName.contains("المنشاوي"))
+    assertTrue(groups[2].arabicName.contains("الحصري"))
+
+    // Verify exact URL derivation matches real fileName
+    val rec1 = first.recordings.first { it.fileName.contains("Mostafa_Ismail_1") }
+    assertEquals(
+      KiwifuAdhanParser.CDN_BASE_URL + KiwifuAdhanParser.encodeFileNameForUrl(rec1.fileName),
+      rec1.primaryUrl,
+    )
+    assertEquals(
+      KiwifuAdhanParser.RAW_BASE_URL + KiwifuAdhanParser.encodeFileNameForUrl(rec1.fileName),
+      rec1.fallbackUrl,
+    )
+  }
+
+  @Test
+  fun kiwifuParser_searchQueryWithHonorifics_ranksMustafaIsmailFirst() {
+    val files = listOf(
+      KiwifuRemoteFile("Mustafa_Al_Azzawi_(مصطفى_العزاوي).mp3", 95_000L),
+      KiwifuRemoteFile("Mohamed_Refaat_(محمد_رفعت).mp3", 100_000L),
+      KiwifuRemoteFile("Mustafa_Ismail_1_(مصطفى_إسماعيل_-_مصر).mp3", 140_000L),
+    )
+    val groups = KiwifuAdhanParser.parseListingToGroups(files)
+    val results = KiwifuAdhanParser.searchAndRankGroups(groups, "أذان الشيخ مصطفى إسماعيل")
+    assertEquals(1, results.size)
+    assertTrue(results.first().arabicName.contains("مصطفى") && results.first().arabicName.contains("إسماعيل"))
   }
 }

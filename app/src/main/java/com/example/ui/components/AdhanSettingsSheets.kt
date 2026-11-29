@@ -108,6 +108,12 @@ fun PrayerSoundConfigSheet(
   prayerType: PrayerType,
   currentConfig: PrayerAlarmConfig,
   isTestPlaying: Boolean,
+  muezzinNotes: Map<String, String> = emptyMap(),
+  recording404Counts: Map<String, Int> = emptyMap(),
+  onSaveMuezzinNote: (String, String) -> Unit = { _, _ -> },
+  onRecord404Failure: (String) -> Unit = {},
+  onClear404Failure: (String) -> Unit = {},
+  onOpenMuadhinLibrary: (() -> Unit)? = null,
   onSaveConfig: (PrayerAlarmConfig) -> Unit,
   onApplyToAllPrayers: (PrayerAlarmConfig) -> Unit,
   onApplyMuezzinToAllWithFajr: ((MuezzinGroup, AdhanRecordingItem) -> Unit)? = null,
@@ -133,6 +139,48 @@ fun PrayerSoundConfigSheet(
         ),
       )
     }
+  }
+
+  if (showMuadhinPicker) {
+    MuadhinPickerSheet(
+      prayerType = prayerType,
+      currentConfig = currentConfig,
+      muezzinNotes = muezzinNotes,
+      recording404Counts = recording404Counts,
+      onSaveMuezzinNote = onSaveMuezzinNote,
+      onRecord404Failure = onRecord404Failure,
+      onClear404Failure = onClear404Failure,
+      onSelectForPrayer = { _, group, rec ->
+        val cfg = PrayerAlarmConfig(
+          mode = PrayerAlarmMode.MUEZZIN,
+          muezzinId = rec.id,
+          muezzinGroupId = group.id,
+          recordingFileName = rec.fileName,
+          recordingSizeBytes = rec.sizeBytes,
+          customDisplayName = group.arabicName,
+          customUri = rec.primaryUrl,
+        )
+        onSaveConfig(cfg)
+      },
+      onSelectForAllPrayers = { group, rec ->
+        if (onApplyMuezzinToAllWithFajr != null) {
+          onApplyMuezzinToAllWithFajr(group, rec)
+        } else {
+          val cfg = PrayerAlarmConfig(
+            mode = PrayerAlarmMode.MUEZZIN,
+            muezzinId = rec.id,
+            muezzinGroupId = group.id,
+            recordingFileName = rec.fileName,
+            recordingSizeBytes = rec.sizeBytes,
+            customDisplayName = group.arabicName,
+            customUri = rec.primaryUrl,
+          )
+          onApplyToAllPrayers(cfg)
+        }
+      },
+      onDismiss = { showMuadhinPicker = false },
+    )
+    return
   }
 
   ModalBottomSheet(
@@ -183,7 +231,8 @@ fun PrayerSoundConfigSheet(
           when (mode) {
             PrayerAlarmMode.MUEZZIN -> {
               if (currentConfig.muezzinId.isNullOrBlank()) {
-                showMuadhinPicker = true
+                if (onOpenMuadhinLibrary != null) onOpenMuadhinLibrary()
+                else showMuadhinPicker = true
               } else {
                 onSaveConfig(currentConfig.copy(mode = PrayerAlarmMode.MUEZZIN))
               }
@@ -253,7 +302,10 @@ fun PrayerSoundConfigSheet(
       }
 
       FilledTonalButton(
-        onClick = { showMuadhinPicker = true },
+        onClick = {
+          if (onOpenMuadhinLibrary != null) onOpenMuadhinLibrary()
+          else showMuadhinPicker = true
+        },
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
           .fillMaxWidth()
@@ -331,46 +383,6 @@ fun PrayerSoundConfigSheet(
       }
     }
   }
-
-  if (showMuadhinPicker) {
-    MuadhinPickerSheet(
-      prayerType = prayerType,
-      currentConfig = currentConfig,
-      onSelectForPrayer = { targetPrayer, group, rec ->
-        val cfg = PrayerAlarmConfig(
-          mode = PrayerAlarmMode.MUEZZIN,
-          muezzinId = rec.id,
-          muezzinGroupId = group.id,
-          recordingFileName = rec.fileName,
-          recordingSizeBytes = rec.sizeBytes,
-          customDisplayName = group.arabicName,
-          customUri = rec.primaryUrl,
-        )
-        if (targetPrayer == prayerType) {
-          onSaveConfig(cfg)
-        } else {
-          onSaveConfig(cfg)
-        }
-      },
-      onSelectForAllPrayers = { group, rec ->
-        if (onApplyMuezzinToAllWithFajr != null) {
-          onApplyMuezzinToAllWithFajr(group, rec)
-        } else {
-          val cfg = PrayerAlarmConfig(
-            mode = PrayerAlarmMode.MUEZZIN,
-            muezzinId = rec.id,
-            muezzinGroupId = group.id,
-            recordingFileName = rec.fileName,
-            recordingSizeBytes = rec.sizeBytes,
-            customDisplayName = group.arabicName,
-            customUri = rec.primaryUrl,
-          )
-          onApplyToAllPrayers(cfg)
-        }
-      },
-      onDismiss = { showMuadhinPicker = false },
-    )
-  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -389,6 +401,11 @@ fun AdhanAlarmsManagementSheet(
   onOpenMuadhinLibrary: (() -> Unit)? = null,
   onSavePrayerConfig: ((PrayerType, PrayerAlarmConfig) -> Unit)? = null,
   onApplyMuezzinToAllWithFajr: ((MuezzinGroup, AdhanRecordingItem) -> Unit)? = null,
+  muezzinNotes: Map<String, String> = emptyMap(),
+  recording404Counts: Map<String, Int> = emptyMap(),
+  onSaveMuezzinNote: (String, String) -> Unit = { _, _ -> },
+  onRecord404Failure: (String) -> Unit = {},
+  onClear404Failure: (String) -> Unit = {},
   onUpdateIqamaConfig: (PrayerType, IqamaConfig) -> Unit = { _, _ -> },
   onTestAdhanNow: () -> Unit,
   onStopTestAdhan: () -> Unit,
@@ -405,6 +422,60 @@ fun AdhanAlarmsManagementSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
   var showInternalMuadhinSheet by remember { mutableStateOf(false) }
+
+  if (showInternalMuadhinSheet) {
+    val selectedIds = remember(adhanSettings) {
+      PrayerType.entries.mapNotNull { t ->
+        val cfg = adhanSettings.configFor(t)
+        cfg.muezzinGroupId ?: cfg.muezzinId
+      }.toSet()
+    }
+    MuadhinPickerSheet(
+      prayerType = null,
+      selectedMuezzinIds = selectedIds,
+      muezzinNotes = muezzinNotes,
+      recording404Counts = recording404Counts,
+      onSaveMuezzinNote = onSaveMuezzinNote,
+      onRecord404Failure = onRecord404Failure,
+      onClear404Failure = onClear404Failure,
+      onSelectForPrayer = { targetPrayer, group, rec ->
+        val cfg = PrayerAlarmConfig(
+          mode = PrayerAlarmMode.MUEZZIN,
+          muezzinId = rec.id,
+          muezzinGroupId = group.id,
+          recordingFileName = rec.fileName,
+          recordingSizeBytes = rec.sizeBytes,
+          customDisplayName = group.arabicName,
+          customUri = rec.primaryUrl,
+        )
+        onSavePrayerConfig?.invoke(targetPrayer, cfg)
+      },
+      onSelectForAllPrayers = { group, rec ->
+        if (onApplyMuezzinToAllWithFajr != null) {
+          onApplyMuezzinToAllWithFajr(group, rec)
+        } else {
+          for (t in PrayerType.entries) {
+            if (t == PrayerType.SUNRISE) continue
+            val chosen = KiwifuAdhanParser.selectRecordingForPrayer(group, rec, t)
+            onSavePrayerConfig?.invoke(
+              t,
+              PrayerAlarmConfig(
+                mode = PrayerAlarmMode.MUEZZIN,
+                muezzinId = chosen.id,
+                muezzinGroupId = group.id,
+                recordingFileName = chosen.fileName,
+                recordingSizeBytes = chosen.sizeBytes,
+                customDisplayName = group.arabicName,
+                customUri = chosen.primaryUrl,
+              ),
+            )
+          }
+        }
+      },
+      onDismiss = { showInternalMuadhinSheet = false },
+    )
+    return
+  }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -477,54 +548,6 @@ fun AdhanAlarmsManagementSheet(
         )
       }
     }
-  }
-
-  if (showInternalMuadhinSheet) {
-    val selectedIds = remember(adhanSettings) {
-      PrayerType.entries.mapNotNull { t ->
-        val cfg = adhanSettings.configFor(t)
-        cfg.muezzinGroupId ?: cfg.muezzinId
-      }.toSet()
-    }
-    MuadhinPickerSheet(
-      prayerType = null,
-      selectedMuezzinIds = selectedIds,
-      onSelectForPrayer = { targetPrayer, group, rec ->
-        val cfg = PrayerAlarmConfig(
-          mode = PrayerAlarmMode.MUEZZIN,
-          muezzinId = rec.id,
-          muezzinGroupId = group.id,
-          recordingFileName = rec.fileName,
-          recordingSizeBytes = rec.sizeBytes,
-          customDisplayName = group.arabicName,
-          customUri = rec.primaryUrl,
-        )
-        onSavePrayerConfig?.invoke(targetPrayer, cfg)
-      },
-      onSelectForAllPrayers = { group, rec ->
-        if (onApplyMuezzinToAllWithFajr != null) {
-          onApplyMuezzinToAllWithFajr(group, rec)
-        } else {
-          for (t in PrayerType.entries) {
-            if (t == PrayerType.SUNRISE) continue
-            val chosen = KiwifuAdhanParser.selectRecordingForPrayer(group, rec, t)
-            onSavePrayerConfig?.invoke(
-              t,
-              PrayerAlarmConfig(
-                mode = PrayerAlarmMode.MUEZZIN,
-                muezzinId = chosen.id,
-                muezzinGroupId = group.id,
-                recordingFileName = chosen.fileName,
-                recordingSizeBytes = chosen.sizeBytes,
-                customDisplayName = group.arabicName,
-                customUri = chosen.primaryUrl,
-              ),
-            )
-          }
-        }
-      },
-      onDismiss = { showInternalMuadhinSheet = false },
-    )
   }
 }
 

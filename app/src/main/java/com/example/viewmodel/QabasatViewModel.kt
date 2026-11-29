@@ -35,6 +35,7 @@ import com.example.data.quran.DownloadedTafsirEdition
 import com.example.data.quran.GlobalFontSizingProgress
 import com.example.data.quran.GlobalMushafFontSizer
 import com.example.data.quran.JuzMeta
+import com.example.data.quran.JuzQuarterMeta
 import com.example.data.quran.MushafDownloadManager
 import com.example.data.quran.MushafEdition
 import com.example.data.quran.MushafItem
@@ -125,6 +126,8 @@ data class ReaderUiState(
   val surahs: List<SurahMeta> = emptyList(),
   val juzs: List<JuzMeta> = emptyList(),
   val juzsLoading: Boolean = false,
+  val juzQuarters: List<JuzQuarterMeta> = emptyList(),
+  val juzQuartersLoading: Boolean = false,
   val primaryReciters: List<VerifiedReciter> = emptyList(),
   val additionalReciters: List<VerifiedReciter> = emptyList(),
   val recitersLoading: Boolean = true,
@@ -146,6 +149,7 @@ data class ReaderUiState(
   val tajweedRenderPathLabel: String = TajweedRenderPath.QCF_V4_COLR.displayAr,
   val androidApiLevelText: String = "API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})",
   val recentPages: List<Int> = emptyList(),
+  val tafsirFontSizeSp: Float = 18f,
 )
 
 @Immutable
@@ -263,6 +267,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private val _verseInsightsState = MutableStateFlow<VerseInsightsUiState>(VerseInsightsUiState.Hidden)
   val verseInsightsState: StateFlow<VerseInsightsUiState> = _verseInsightsState.asStateFlow()
 
+  val tafsirFontSizeSpState: StateFlow<Float> = preferences.stateFlow
+    .map { it.tafsirFontSizeSp }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, 18f)
+
   // Isolated word search state so typing/scrolling search results never recomposes reader/chrome
   private val _wordSearchState = MutableStateFlow(QuranWordSearchUiState())
   val wordSearchState: StateFlow<QuranWordSearchUiState> = _wordSearchState.asStateFlow()
@@ -354,6 +363,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private var hasReaderActivated: Boolean = false
   private var juzsLoaded: Boolean = false
   private var juzsJob: Job? = null
+  private var juzQuartersLoaded: Boolean = false
+  private var juzQuartersJob: Job? = null
   private var tajweedLegendLoaded: Boolean = false
   private var tajweedLegendJob: Job? = null
   private var colorsGuideLoaded: Boolean = false
@@ -615,6 +626,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           bookmarks = saved.bookmarks,
           ayahBookmarks = saved.ayahBookmarks,
           recentPages = saved.recentPages,
+          tafsirFontSizeSp = saved.tafsirFontSizeSp,
           activeMushafIsPdf = saved.activeMushafIsPdf,
           activePdfMushafId = saved.activePdfMushafId,
           pdfMushafs = cachedManifest,
@@ -656,6 +668,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               bookmarks = pref.bookmarks,
               ayahBookmarks = pref.ayahBookmarks,
               recentPages = pref.recentPages,
+              tafsirFontSizeSp = pref.tafsirFontSizeSp,
               isDarkMode = pref.isDarkMode,
               backgroundTheme = pref.backgroundTheme,
               pageViewMode = pref.pageViewMode,
@@ -949,22 +962,36 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun ensureCurrentPageLoaded() {
     hasReaderActivated = true
+    val current = _uiState.value.currentPage.coerceIn(1, 604)
+    viewModelScope.launch { preferences.saveRecentPage(current) }
     val spec = activeRenderSpec
     if (spec.isValid) {
-      loadPageWindow(_uiState.value.currentPage, spec)
+      loadPageWindow(current, spec)
     }
   }
 
   fun ensureJuzsLoaded() {
-    if (juzsLoaded || juzsJob?.isActive == true) return
-    juzsJob = viewModelScope.launch {
-      _uiState.update { it.copy(juzsLoading = true) }
-      val juzsRes = quranRepository.getJuzs()
-      val juzs = juzsRes.getOrDefault(emptyList())
-      if (juzs.isNotEmpty()) {
-        juzsLoaded = true
+    if (!juzsLoaded && juzsJob?.isActive != true) {
+      juzsJob = viewModelScope.launch {
+        _uiState.update { it.copy(juzsLoading = true) }
+        val juzsRes = quranRepository.getJuzs()
+        val juzs = juzsRes.getOrDefault(emptyList())
+        if (juzs.isNotEmpty()) {
+          juzsLoaded = true
+        }
+        _uiState.update { it.copy(juzs = juzs, juzsLoading = false) }
       }
-      _uiState.update { it.copy(juzs = juzs, juzsLoading = false) }
+    }
+    if (!juzQuartersLoaded && juzQuartersJob?.isActive != true) {
+      juzQuartersJob = viewModelScope.launch {
+        _uiState.update { it.copy(juzQuartersLoading = true) }
+        val quartersRes = quranRepository.getJuzQuarters()
+        val quarters = quartersRes.getOrDefault(emptyList())
+        if (quarters.isNotEmpty()) {
+          juzQuartersLoaded = true
+        }
+        _uiState.update { it.copy(juzQuarters = quarters, juzQuartersLoading = false) }
+      }
     }
   }
 
@@ -1280,7 +1307,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       return
     }
     _uiState.update { it.copy(currentPage = clamped) }
-    viewModelScope.launch { preferences.saveLastPage(clamped) }
+    viewModelScope.launch {
+      preferences.saveLastPage(clamped)
+      preferences.saveRecentPage(clamped)
+    }
     if (spec.isValid) {
       loadPageWindow(clamped, spec)
     }
@@ -1290,7 +1320,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     val clamped = page.coerceIn(1, 604)
     hasReaderActivated = true
     _uiState.update { it.copy(currentPage = clamped) }
-    viewModelScope.launch { preferences.saveLastPage(clamped) }
+    viewModelScope.launch {
+      preferences.saveLastPage(clamped)
+      preferences.saveRecentPage(clamped)
+    }
     val spec = activeRenderSpec
     if (spec.isValid) {
       loadPageWindow(clamped, spec)
@@ -2379,6 +2412,13 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun dismissVerseInsights() {
     _verseInsightsState.value = VerseInsightsUiState.Hidden
+  }
+
+  fun setTafsirFontSizeSp(sizeSp: Float) {
+    val clamped = sizeSp.coerceIn(18f, 32f)
+    viewModelScope.launch {
+      preferences.setTafsirFontSizeSp(clamped)
+    }
   }
 
   fun selectReciter(reciter: VerifiedReciter) {

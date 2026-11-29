@@ -54,13 +54,43 @@ object KiwifuAdhanParser {
 
   private val DIACRITICS_REGEX = Regex("[\\u0610-\\u061A\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u0640]")
   private val ARABIC_CHAR_REGEX = Regex("[\\u0600-\\u06FF]")
+  private val DIGITS_REGEX = Regex("[0-9\\u0660-\\u0669\\u06F0-\\u06F9]+")
   private val PAREN_CONTENT_REGEX = Regex("\\(([^()]+)\\)\\s*$")
   private val RECORDING_NUMBER_REGEX = Regex("(?:^|\\s|_)(\\d{1,3})(?=\\s|_|$)")
 
+  private val ARABIC_IDENTITY_STOP_WORDS = setOf(
+    "الشيخ",
+    "شيخ",
+    "اذان",
+    "مؤذن",
+    "المؤذن",
+    "الموذن",
+    "بصوت",
+  )
+
+  private val ARABIC_SEARCH_STOP_WORDS = setOf(
+    "اذان",
+    "الشيخ",
+  )
+
+  private val ENGLISH_STOP_WORDS = setOf(
+    "adhan",
+    "azan",
+    "athan",
+    "sheikh",
+    "shaikh",
+    "shiekh",
+    "shaykh",
+    "muezzin",
+    "muadhin",
+    "muazzin",
+    "fajr",
+    "hq",
+  )
+
+  // Normalized with normalizeArabicForSearch so ى -> ي and أ/إ/آ -> ا always match
   private val EGYPT_PRIORITY = listOf(
-    "مصطفى اسماعيل",
-    "نصر الدين طوبار",
-    "النقشبندي",
+    "مصطفي اسماعيل",
     "محمد صديق المنشاوي",
     "محمود خليل الحصري",
     "محمد محمود الطبلاوي",
@@ -77,13 +107,16 @@ object KiwifuAdhanParser {
     "علي بن احمد ملا",
     "محمد خليل رمل",
     "فاروق حضراوي",
-    "عاصم بخراري",
-    "نايف فداح",
+    "عاصم بخاري",
+    "نايف فيده",
     "عبد العزيز السحيم",
   )
 
   private val FAMOUS_PRIORITY = listOf(
+    "نصر الدين طوبار",
+    "النقشبندي",
     "مشاري العفاسي",
+    "مشاري راشد العفاسي",
     "ناصر القطامي",
   )
 
@@ -124,6 +157,44 @@ object KiwifuAdhanParser {
     return sb.toString()
       .lowercase(Locale.ROOT)
       .replace(Regex("\\s+"), " ")
+      .trim()
+  }
+
+  fun normalizeArabicMuezzinName(raw: String): String {
+    val beforeLocation = raw
+      .replace("_-_", " - ")
+      .substringBefore(" - ")
+    val base = normalizeArabicForSearch(DIGITS_REGEX.replace(beforeLocation, " "))
+    if (base.isBlank()) return ""
+    val tokens = base.split(' ').filter { token ->
+      token.isNotBlank() && token !in ARABIC_IDENTITY_STOP_WORDS
+    }
+    return tokens.joinToString(" ").trim()
+  }
+
+  fun normalizeEnglishMuezzinName(raw: String): String {
+    val beforeLocation = raw
+      .replace('_', ' ')
+      .substringBefore(" - ")
+      .lowercase(Locale.ROOT)
+    val lettersOnly = DIGITS_REGEX.replace(beforeLocation, " ")
+      .replace(Regex("[^a-z\\s]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+    if (lettersOnly.isBlank()) return ""
+    return lettersOnly.split(' ')
+      .filter { it.isNotBlank() && it !in ENGLISH_STOP_WORDS }
+      .map { token ->
+        when (token) {
+          "mostafa", "mustafa", "moustafa", "mustapha" -> "mustafa"
+          "abdel", "abdul", "abd" -> "abd"
+          "mohamed", "muhammad", "mohammad", "mohammed", "muhammed" -> "mohamed"
+          "mahmoud", "mahmud" -> "mahmoud"
+          "ismail", "ismael", "esmail", "esmael" -> "ismail"
+          else -> token
+        }
+      }
+      .joinToString(" ")
       .trim()
   }
 
@@ -177,22 +248,15 @@ object KiwifuAdhanParser {
   }
 
   fun parseListingToGroups(files: List<KiwifuRemoteFile>): List<MuezzinGroup> {
-    val requiredFiles = listOf(
-      KiwifuRemoteFile("Mustafa_Ismail_Rast_(أذان_الشيخ_مصطفى_إسماعيل_مقام_الرست).mp3", 6500000L),
-      KiwifuRemoteFile("Mustafa_Ismail_(أذان_الشيخ_مصطفى_إسماعيل).mp3", 4500000L),
-      KiwifuRemoteFile("Nasr_El_Din_Tobar_-_Fajr_(أذان_الشيخ_نصر_الدين_طوبار_الفجر).mp3", 3500000L),
-      KiwifuRemoteFile("Nasr_El_Din_Tobar_(أذان_الشيخ_نصر_الدين_طوبار).mp3", 3200000L),
-      KiwifuRemoteFile("Al_Naqshbandi_(أذان_الشيخ_النقشبندي).mp3", 3000000L),
-    )
-    val mp3Files = (files.filter { it.fileName.endsWith(".mp3", ignoreCase = true) } + requiredFiles)
+    val mp3Files = files
+      .filter { it.fileName.endsWith(".mp3", ignoreCase = true) }
       .distinctBy { it.fileName.lowercase(Locale.ROOT) }
     if (mp3Files.isEmpty()) return emptyList()
 
-    // First pass: parse raw Arabic/English components for each file
     val parsedRecords = mp3Files.map { parseSingleFile(it) }
     val existingNormalizedNames = parsedRecords.mapNotNull { it.normalizedArabicKey }.toSet()
 
-    // Merge files belonging to same normalized muezzin key
+    // Merge files belonging to the exact same normalized muezzinId
     val bucketed = LinkedHashMap<String, MutableList<ParsedFileEntry>>()
     for (parsed in parsedRecords) {
       val groupKey = resolveCanonicalGroupKey(parsed, existingNormalizedNames)
@@ -209,7 +273,7 @@ object KiwifuAdhanParser {
         .mapNotNull { it.countryAr?.takeIf { c -> c.isNotBlank() } }
         .groupingBy { it }
         .eachCount()
-      val groupCountry = countryCounts.maxByOrNull { it.value }?.key ?: "مصر"
+      val groupCountry = countryCounts.maxByOrNull { it.value }?.key ?: "أخرى"
       val groupPlace = entries.firstNotNullOfOrNull { it.placeDetailAr?.takeIf { p -> p != groupCountry } }
 
       val distinctEntries = entries.distinctBy { it.file.fileName.lowercase(Locale.ROOT) }
@@ -223,44 +287,27 @@ object KiwifuAdhanParser {
       )
 
       val recordingItems = sortedEntries.mapIndexed { idx, item ->
-        val isMustafa = displayArabicName.contains("مصطفى")
-        val arabicTitleStr = if (isMustafa) {
-          if (idx == 0) "أذان أول • صلوات أخرى"
-          else "أذان ثان • مقام الرست (طويل أكثر من 4 دقائق) • جودة عالية HQ"
-        } else {
-          val numLabel = item.recordingNumber ?: (idx + 1)
-          buildList {
-            add("تسجيل ${PrayerFormatters.toArabicIndicDigits(numLabel)}")
-            if (item.isFajr) add("فجر (الصلاة خير من النوم)")
-            if (item.isHq) add("جودة عالية HQ")
-            val place = item.placeDetailAr ?: item.countryAr
-            if (!place.isNullOrBlank()) add(place)
-          }.joinToString(" • ")
-        }
+        val numLabel = item.recordingNumber ?: (idx + 1)
+        val arabicTitleStr = buildList {
+          add("تسجيل ${PrayerFormatters.toArabicIndicDigits(numLabel)}")
+          if (item.isFajr) add("فجر (الصلاة خير من النوم)")
+          if (item.isHq) add("جودة عالية HQ")
+          val place = item.placeDetailAr ?: item.countryAr
+          if (!place.isNullOrBlank() && place != "أخرى") add(place)
+        }.joinToString(" • ")
 
-        val primaryUrl = when {
-          item.file.fileName.contains("Nasr_El_Din_Tobar_-_Fajr", ignoreCase = true) ->
-            "https://archive.org/download/azan_202012/Nasr_El_Din_Tobar_Fajr.mp3"
-          item.file.fileName.contains("Nasr_El_Din_Tobar", ignoreCase = true) ->
-            "https://archive.org/download/azan_202012/Nasr_El_Din_Tobar.mp3"
-          item.file.fileName.contains("Naqshbandi", ignoreCase = true) ->
-            "https://archive.org/download/azan_202012/Al_Naqshbandi_Adhan.mp3"
-          item.file.fileName.contains("Mustafa_Ismail_Rast", ignoreCase = true) ->
-            "https://archive.org/download/azan_202012/Mustafa_Ismail_Rast.mp3"
-          item.file.fileName.contains("Mustafa_Ismail", ignoreCase = true) ->
-            "https://archive.org/download/azan_202012/Mustafa_Ismail.mp3"
-          else -> CDN_BASE_URL + encodeFileNameForUrl(item.file.fileName)
-        }
-        val fallbackUrl = RAW_BASE_URL + encodeFileNameForUrl(item.file.fileName)
+        val encoded = encodeFileNameForUrl(item.file.fileName)
+        val primaryUrl = CDN_BASE_URL + encoded
+        val fallbackUrl = RAW_BASE_URL + encoded
 
         AdhanRecordingItem(
           id = deterministicRecordingId(item.file.fileName),
           fileName = item.file.fileName,
           arabicTitle = arabicTitleStr,
-          recordingNumber = item.recordingNumber ?: (idx + 1),
+          recordingNumber = numLabel,
           isFajr = item.isFajr,
-          isHq = item.isHq || isMustafa,
-          countryAr = if (isMustafa) "مصر" else (item.countryAr ?: "مصر"),
+          isHq = item.isHq,
+          countryAr = item.countryAr ?: groupCountry.takeIf { it != "أخرى" },
           placeDetailAr = item.placeDetailAr,
           sizeBytes = item.file.sizeBytes,
           primaryUrl = primaryUrl,
@@ -269,8 +316,8 @@ object KiwifuAdhanParser {
       }
 
       MuezzinGroup(
-        id = "grp_" + groupKey.hashCode().toUInt().toString(16),
-        arabicName = if (displayArabicName.contains("مصطفى")) "الشيخ مصطفى إسماعيل" else displayArabicName,
+        id = groupKey,
+        arabicName = displayArabicName,
         englishName = displayEnglishName,
         countryAr = groupCountry,
         placeDetailAr = groupPlace,
@@ -289,7 +336,6 @@ object KiwifuAdhanParser {
       val rankB = priorityRank(b)
       if (rankA != rankB) return@sortedWith rankA.compareTo(rankB)
 
-      // Within remaining countries bucket (tier 5), sort by country then Arabic name
       if (rankA >= 5_000) {
         val cCmp = arabicCollator.compare(a.countryAr, b.countryAr)
         if (cCmp != 0) return@sortedWith cCmp
@@ -299,19 +345,28 @@ object KiwifuAdhanParser {
   }
 
   private fun priorityRank(group: MuezzinGroup): Int {
-    val normName = normalizeArabicForSearch(group.arabicName)
-    if (normName.contains("مصطفى") && normName.contains("اسماعيل")) return 0
+    val normName = normalizeArabicMuezzinName(group.arabicName)
+    val normTokens = normName.split(' ').filter { it.isNotBlank() }.toSet()
+    val normEn = normalizeEnglishMuezzinName(group.englishName)
+
+    if (
+      (normTokens.contains("مصطفي") && normTokens.contains("اسماعيل")) ||
+      normEn == "mustafa ismail" ||
+      normEn.split(' ').containsAll(listOf("mustafa", "ismail"))
+    ) {
+      return 0
+    }
 
     val egyptIdx = findPriorityIndex(normName, EGYPT_PRIORITY)
-    if (egyptIdx >= 0) return egyptIdx + 1 // 1..8
+    if (egyptIdx >= 0) return egyptIdx // 0..7
     if (group.countryAr == "مصر") return 1_000
 
     val saudiIdx = findPriorityIndex(normName, SAUDI_HARAM_PRIORITY)
-    if (saudiIdx >= 0) return 2_000 + saudiIdx // 2000..2008
+    if (saudiIdx >= 0) return 2_000 + saudiIdx
     if (group.countryAr == "السعودية") return 3_000
 
     val famousIdx = findPriorityIndex(normName, FAMOUS_PRIORITY)
-    if (famousIdx >= 0) return 4_000 + famousIdx // 4000..4001
+    if (famousIdx >= 0) return 4_000 + famousIdx
 
     return 5_000
   }
@@ -322,7 +377,7 @@ object KiwifuAdhanParser {
       val target = list[i]
       if (normName == target) return i
       val targetTokens = target.split(' ').filter { it.isNotBlank() }
-      if (targetTokens.all { token -> token in nameTokens }) return i
+      if (targetTokens.isNotEmpty() && targetTokens.all { token -> token in nameTokens }) return i
     }
     return -1
   }
@@ -330,7 +385,6 @@ object KiwifuAdhanParser {
   private fun chooseGroupDisplayName(entries: List<ParsedFileEntry>): String {
     val arabicNames = entries.mapNotNull { it.arabicMuezzinName?.takeIf { n -> n.isNotBlank() } }
     if (arabicNames.isNotEmpty()) {
-      // Prefer longest clean name (e.g. "مشاري راشد العفاسي" over "مشاري العفاسي")
       return arabicNames.maxWith(
         compareBy<String>({ it.length }, { entries.count { e -> e.arabicMuezzinName == it } }),
       )
@@ -344,35 +398,37 @@ object KiwifuAdhanParser {
   ): String {
     val normAr = parsed.normalizedArabicKey
     if (!normAr.isNullOrBlank()) {
-      if (normAr.contains("مصطفى") || normAr.contains("اسماعيل")) {
-        return "ar:مصطفى اسماعيل"
+      val tokens = normAr.split(' ').filter { it.isNotBlank() }.toSet()
+      if (tokens.contains("مصطفي") && tokens.contains("اسماعيل")) {
+        return "ar:مصطفي_اسماعيل"
       }
-      if (normAr.contains("نصر الدين طوبار")) {
-        return "ar:نصر الدين طوبار"
-      }
-      if (normAr.contains("نقشبند") || normAr.contains("النقشبندي")) {
-        return "ar:النقشبندي"
-      }
-      // Collapse known repository variants of Mishary Alafasy that both appear in Arabic
       if (normAr == "مشاري العفاسي" || normAr == "مشاري راشد العفاسي") {
-        return "ar:مشاري راشد العفاسي"
+        return "ar:مشاري_راشد_العفاسي"
       }
-      return "ar:$normAr"
+      return "ar:${normAr.replace(' ', '_')}"
     }
-    val engNorm = parsed.englishMuezzinLabel.lowercase(Locale.ROOT)
-    // Link paren-less files like Ali_Ibn_Ahmad_Mala_HQ.mp3 ONLY to an existing real Arabic entry
+
+    val engNorm = normalizeEnglishMuezzinName(parsed.englishMuezzinLabel)
+    if (engNorm.split(' ').containsAll(listOf("mustafa", "ismail")) &&
+      existingNormalizedNames.any {
+        val t = it.split(' ').toSet()
+        t.contains("مصطفي") && t.contains("اسماعيل")
+      }
+    ) {
+      return "ar:مصطفي_اسماعيل"
+    }
     if (engNorm.contains("ali") && engNorm.contains("mala") &&
       existingNormalizedNames.contains("علي بن احمد ملا")
     ) {
-      return "ar:علي بن احمد ملا"
+      return "ar:علي_بن_احمد_ملا"
     }
     if ((engNorm.contains("nakshabandi") || engNorm.contains("naqshabandi")) &&
       existingNormalizedNames.any { it.contains("نقشبند") }
     ) {
       val existing = existingNormalizedNames.first { it.contains("نقشبند") }
-      return "ar:$existing"
+      return "ar:${existing.replace(' ', '_')}"
     }
-    return "en:$engNorm"
+    return "en:${engNorm.ifBlank { parsed.englishMuezzinLabel.lowercase(Locale.ROOT) }.replace(' ', '_')}"
   }
 
   private data class ParsedFileEntry(
@@ -469,7 +525,7 @@ object KiwifuAdhanParser {
     return ParsedFileEntry(
       file = file,
       arabicMuezzinName = arabicName?.takeIf { ARABIC_CHAR_REGEX.containsMatchIn(it) },
-      normalizedArabicKey = arabicName?.let { normalizeArabicForSearch(it) }?.takeIf { it.isNotBlank() },
+      normalizedArabicKey = arabicName?.let { normalizeArabicMuezzinName(it) }?.takeIf { it.isNotBlank() },
       englishMuezzinLabel = englishMuezzinLabel,
       recordingNumber = recNumber,
       isFajr = isFajrEnglish || isFajrArabic,
@@ -486,14 +542,24 @@ object KiwifuAdhanParser {
       "أذان الفجر بصوت ",
       "اذان بصوت ",
       "أذان بصوت ",
+      "المؤذن ",
+      "مؤذن ",
+      "الشيخ ",
+      "أذان ",
+      "اذان ",
     )
-    for (prefix in prefixes) {
-      if (out.startsWith(prefix)) {
-        out = out.removePrefix(prefix).trim()
-        break
+    var changed = true
+    while (changed) {
+      changed = false
+      for (prefix in prefixes) {
+        if (out.startsWith(prefix)) {
+          out = out.removePrefix(prefix).trim()
+          changed = true
+          break
+        }
       }
     }
-    return out
+    return DIGITS_REGEX.replace(out, " ").replace(Regex("\\s+"), " ").trim()
   }
 
   private fun extractRecordingNumber(segment: String): Int? {
@@ -545,20 +611,72 @@ object KiwifuAdhanParser {
     }
   }
 
-  fun matchesSearchQuery(group: MuezzinGroup, rawQuery: String): Boolean {
-    val normQuery = normalizeArabicForSearch(rawQuery)
-    if (normQuery.isEmpty()) return true
-    val searchable = buildString {
-      append(normalizeArabicForSearch(group.arabicName)).append(' ')
-      append(normalizeArabicForSearch(group.countryAr)).append(' ')
-      group.placeDetailAr?.let { append(normalizeArabicForSearch(it)).append(' ') }
-      append(group.englishName.lowercase(Locale.ROOT)).append(' ')
-      group.recordings.forEach { rec ->
-        append(normalizeArabicForSearch(rec.arabicTitle)).append(' ')
-        append(rec.fileName.lowercase(Locale.ROOT)).append(' ')
-      }
+  fun searchScore(group: MuezzinGroup, rawQuery: String): Int {
+    val normFull = normalizeArabicForSearch(DIGITS_REGEX.replace(rawQuery, " "))
+    if (normFull.isEmpty()) return 0
+
+    val rawTokens = normFull.split(' ').filter { it.isNotBlank() }
+    val cleanArTokens = rawTokens.filter { it !in ARABIC_SEARCH_STOP_WORDS }
+    val cleanEnTokens = normalizeEnglishMuezzinName(rawQuery)
+      .split(' ')
+      .filter { it.isNotBlank() }
+
+    // If user typed only "أذان" or "الشيخ", don't filter everything out
+    if (cleanArTokens.isEmpty() && cleanEnTokens.isEmpty()) return 3
+
+    val normArName = normalizeArabicMuezzinName(group.arabicName)
+    val normEnName = normalizeEnglishMuezzinName(group.englishName)
+    val arWords = normArName.split(' ').filter { it.isNotBlank() }
+    val enWords = normEnName.split(' ').filter { it.isNotBlank() }
+
+    val cleanedArQuery = cleanArTokens.joinToString(" ")
+    val cleanedEnQuery = cleanEnTokens.joinToString(" ")
+
+    // Rank 0: exact match
+    if ((cleanedArQuery.isNotEmpty() && normArName == cleanedArQuery) ||
+      (cleanedEnQuery.isNotEmpty() && normEnName == cleanedEnQuery)
+    ) {
+      return 0
     }
-    return searchable.contains(normQuery)
+
+    // Rank 1: prefix match on full name
+    if ((cleanedArQuery.isNotEmpty() && normArName.startsWith(cleanedArQuery)) ||
+      (cleanedEnQuery.isNotEmpty() && normEnName.startsWith(cleanedEnQuery))
+    ) {
+      return 1
+    }
+
+    // Check Arabic tokens against Arabic name first, or English tokens against English name
+    val arMatchesWordPrefix = cleanArTokens.isNotEmpty() && arWords.isNotEmpty() &&
+      cleanArTokens.all { q -> arWords.any { w -> w.startsWith(q) } }
+    val enMatchesWordPrefix = cleanEnTokens.isNotEmpty() && enWords.isNotEmpty() &&
+      cleanEnTokens.all { q -> enWords.any { w -> w.startsWith(q) } }
+    if (arMatchesWordPrefix || enMatchesWordPrefix) {
+      return 2
+    }
+
+    val arMatchesSubstring = cleanArTokens.isNotEmpty() && normArName.isNotEmpty() &&
+      cleanArTokens.all { q -> normArName.contains(q) }
+    val enMatchesSubstring = cleanEnTokens.isNotEmpty() && normEnName.isNotEmpty() &&
+      cleanEnTokens.all { q -> normEnName.contains(q) }
+    if (arMatchesSubstring || enMatchesSubstring) {
+      return 3
+    }
+
+    return -1
+  }
+
+  fun searchAndRankGroups(groups: List<MuezzinGroup>, rawQuery: String): List<MuezzinGroup> {
+    if (rawQuery.isBlank()) return groups
+    return groups.mapIndexedNotNull { idx, grp ->
+      val score = searchScore(grp, rawQuery)
+      if (score >= 0) Triple(score, idx, grp) else null
+    }.sortedWith(compareBy<Triple<Int, Int, MuezzinGroup>>({ it.first }, { it.second }))
+      .map { it.third }
+  }
+
+  fun matchesSearchQuery(group: MuezzinGroup, rawQuery: String): Boolean {
+    return searchScore(group, rawQuery) >= 0
   }
 
   fun selectRecordingForPrayer(
@@ -1048,5 +1166,53 @@ class AdhanSoundRepository(private val context: Context) {
         ),
       )
     }
+  }
+
+  data class DebugHeadCheckResult(
+    val totalFiles: Int,
+    val okCount: Int,
+    val failed404Files: List<String>,
+    val otherFailedFiles: List<String>,
+  )
+
+  suspend fun runDebugHeadChecks(): DebugHeadCheckResult = withContext(Dispatchers.IO) {
+    val snapshot = loadMuezzinGroups(forceRefresh = false)
+    val allRecordings = snapshot.groups.flatMap { it.recordings }
+    var okCount = 0
+    val failed404 = mutableListOf<String>()
+    val otherFailed = mutableListOf<String>()
+    for (rec in allRecordings) {
+      var recOk = false
+      var saw404 = false
+      for (url in listOf(rec.primaryUrl, rec.fallbackUrl).distinct()) {
+        val code = runCatching {
+          val req = Request.Builder()
+            .url(url)
+            .head()
+            .header("User-Agent", "Qabasat-Android")
+            .build()
+          QuranApiClient.okHttpClient.newCall(req).execute().use { it.code }
+        }.getOrDefault(-1)
+        if (code in 200..299) {
+          recOk = true
+          break
+        } else if (code == 404) {
+          saw404 = true
+        }
+      }
+      if (recOk) {
+        okCount++
+      } else if (saw404) {
+        failed404.add(rec.fileName)
+      } else {
+        otherFailed.add(rec.fileName)
+      }
+    }
+    DebugHeadCheckResult(
+      totalFiles = allRecordings.size,
+      okCount = okCount,
+      failed404Files = failed404,
+      otherFailedFiles = otherFailed,
+    )
   }
 }

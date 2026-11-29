@@ -49,23 +49,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.integrity.AssetHashStatus
 import com.example.data.pdf.ColorSwatchStyle
 import com.example.data.pdf.ColorsGuideParser
 import com.example.data.pdf.RiwayaColorGuideSection
+import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.quran.CreditSourceInfo
 import com.example.data.quran.TajweedRuleInfo
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -595,6 +600,85 @@ fun CreditsAndIntegrityDialog(
               style = MaterialTheme.typography.labelSmall,
               color = if (item.isValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
+          }
+        }
+
+        if (BuildConfig.DEBUG) {
+          val context = LocalContext.current
+          val scope = rememberCoroutineScope()
+          var isCheckingHead by remember { mutableStateOf(false) }
+          var headResult by remember { mutableStateOf<AdhanSoundRepository.DebugHeadCheckResult?>(null) }
+
+          Spacer(Modifier.height(12.dp))
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+          Spacer(Modifier.height(10.dp))
+          Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("debug_muezzin_head_check_card"),
+          ) {
+            Column(
+              modifier = Modifier.padding(10.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "أداة فحص روابط المؤذنين (Debug HEAD Check)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Button(
+                onClick = {
+                  if (!isCheckingHead) {
+                    isCheckingHead = true
+                    scope.launch {
+                      headResult = AdhanSoundRepository(context.applicationContext).runDebugHeadChecks()
+                      isCheckingHead = false
+                    }
+                  }
+                },
+                enabled = !isCheckingHead,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("debug_muezzin_head_check_button"),
+              ) {
+                if (isCheckingHead) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  Text("جاري فحص الروابط...")
+                } else {
+                  Text("فحص جميع روابط الأذان (HEAD)")
+                }
+              }
+
+              headResult?.let { res ->
+                Text(
+                  text = "النتيجة: ${res.okCount}/${res.totalFiles} متاح | 404: ${res.failed404Files.size} | أخرى: ${res.otherFailedFiles.size}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (res.failed404Files.isNotEmpty()) {
+                  Text(
+                    text = "404: ${res.failed404Files.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+                if (res.otherFailedFiles.isNotEmpty()) {
+                  Text(
+                    text = "أخطاء أخرى: ${res.otherFailedFiles.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
           }
         }
       }

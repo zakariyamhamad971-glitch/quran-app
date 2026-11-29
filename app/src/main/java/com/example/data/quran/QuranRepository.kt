@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -18,6 +20,7 @@ class QuranRepository(
 ) {
   private val chaptersAdapter = QuranApiClient.moshi.adapter(ChaptersResponse::class.java)
   private val juzsAdapter = QuranApiClient.moshi.adapter(JuzsResponse::class.java)
+  private val juzVersesAdapter = QuranApiClient.moshi.adapter(VersesByJuzResponse::class.java)
   private val pageAdapter = QuranApiClient.moshi.adapter(VersesByPageResponse::class.java)
   private val verseKeyAdapter = QuranApiClient.moshi.adapter(VerseByKeyResponse::class.java)
   private val alQuranPageAdapter = QuranApiClient.moshi.adapter(AlQuranCloudPageResponse::class.java)
@@ -26,6 +29,8 @@ class QuranRepository(
   private var cachedSurahs: List<SurahMeta>? = null
   @Volatile
   private var cachedJuzs: List<JuzMeta>? = null
+  @Volatile
+  private var cachedJuzQuarters: List<JuzQuarterMeta>? = null
   @Volatile
   private var cachedBasmalahWords: List<WordDto>? = null
   @Volatile
@@ -148,6 +153,128 @@ class QuranRepository(
       cachedJuzs = resolved
       resolved
     }
+  }
+
+  suspend fun getJuzQuarters(): Result<List<JuzQuarterMeta>> = runCatching {
+    cachedJuzQuarters?.let { return@runCatching it }
+
+    withContext(Dispatchers.IO) {
+      cachedJuzQuarters?.let { return@withContext it }
+
+      val cachedBytes = diskCache.readVerifiedBytes("api/juz_quarters_v1.json")
+      if (cachedBytes != null) {
+        val root = JSONObject(cachedBytes.decodeToString())
+        val arr = root.getJSONArray("quarters")
+        val list = (0 until arr.length()).map { idx ->
+          val obj = arr.getJSONObject(idx)
+          JuzQuarterMeta(
+            rubNumber = obj.getInt("rubNumber"),
+            juzNumber = obj.getInt("juzNumber"),
+            hizbNumber = obj.getInt("hizbNumber"),
+            quarterInHizb = obj.getInt("quarterInHizb"),
+            pageNumber = obj.getInt("pageNumber"),
+            surahId = obj.getInt("surahId"),
+            ayahNumber = obj.getInt("ayahNumber"),
+            openingWords = obj.getString("openingWords"),
+          )
+        }
+        if (list.isNotEmpty()) {
+          cachedJuzQuarters = list
+          return@withContext list
+        }
+      }
+
+      val semaphore = Semaphore(6)
+      val perJuzQuarters = coroutineScope {
+        (1..30).map { juzNum ->
+          async(Dispatchers.IO) {
+            semaphore.withPermit {
+              val allVerses = mutableListOf<VerseDto>()
+              var page = 1
+              while (true) {
+                val resp = QuranApiClient.quranComApi.getJuzVersesWithRubRaw(
+                  juz = juzNum,
+                  perPage = 1000,
+                  page = page,
+                )
+                if (!resp.isSuccessful) error("فشل جلب أرباع الجزء $juzNum (${resp.code()})")
+                val body = resp.body()?.string() ?: error("بيانات أرباع الجزء $juzNum فارغة")
+                val parsed = juzVersesAdapter.fromJson(body) ?: error("تعذر قراءة أرباع الجزء $juzNum")
+                allVerses.addAll(parsed.verses)
+                val next = parsed.pagination?.next_page
+                if (next == null || next <= page) break
+                page = next
+              }
+
+              val seenRubs = LinkedHashMap<Int, VerseDto>()
+              for (v in allVerses) {
+                val rub = v.rub_el_hizb_number ?: continue
+                if (rub !in 1..240) continue
+                if (!seenRubs.containsKey(rub)) {
+                  seenRubs[rub] = v
+                }
+              }
+
+              seenRubs.entries
+                .sortedBy { it.key }
+                .map { (rub, v) ->
+                  val keyParts = v.verse_key.split(":")
+                  val surahId = keyParts.getOrNull(0)?.toIntOrNull() ?: 1
+                  val ayahNum = keyParts.getOrNull(1)?.toIntOrNull() ?: 1
+                  val quarterInHizb = (rub - 1) % 4
+                  val hizbNum = v.hizb_number.takeIf { it in 1..60 } ?: (((rub - 1) / 4) + 1)
+                  JuzQuarterMeta(
+                    rubNumber = rub,
+                    juzNumber = juzNum,
+                    hizbNumber = hizbNum,
+                    quarterInHizb = quarterInHizb,
+                    pageNumber = v.page_number.coerceIn(1, 604),
+                    surahId = surahId,
+                    ayahNumber = ayahNum,
+                    openingWords = formatQuarterOpeningWords(v.text_uthmani.orEmpty()),
+                  )
+                }
+            }
+          }
+        }.awaitAll()
+      }
+
+      val resolved = perJuzQuarters.flatten().sortedBy { it.rubNumber }
+      if (resolved.isEmpty()) error("لم يتم العثور على أرباع الأجزاء")
+
+      val outRoot = JSONObject().apply {
+        val arr = org.json.JSONArray()
+        for (item in resolved) {
+          arr.put(
+            JSONObject().apply {
+              put("rubNumber", item.rubNumber)
+              put("juzNumber", item.juzNumber)
+              put("hizbNumber", item.hizbNumber)
+              put("quarterInHizb", item.quarterInHizb)
+              put("pageNumber", item.pageNumber)
+              put("surahId", item.surahId)
+              put("ayahNumber", item.ayahNumber)
+              put("openingWords", item.openingWords)
+            },
+          )
+        }
+        put("quarters", arr)
+      }
+      diskCache.writeVerifiedBytes("api/juz_quarters_v1.json", outRoot.toString().encodeToByteArray())
+      cachedJuzQuarters = resolved
+      resolved
+    }
+  }
+
+  private fun formatQuarterOpeningWords(rawText: String): String {
+    val cleaned = rawText
+      .replace("\u06DE", "")
+      .trim()
+      .replace(Regex("\\s+"), " ")
+    if (cleaned.isBlank()) return "..."
+    val words = cleaned.split(" ").filter { it.isNotBlank() }
+    val snippet = words.take(4).joinToString(" ")
+    return "$snippet..."
   }
 
   private suspend fun getBasmalahWords(): List<WordDto> {

@@ -8,7 +8,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -240,7 +247,66 @@ object AdhanNotificationHelper {
     val formattedTime = PrayerFormatters.formatTime12hArabic(nextTarget.targetEpochMs, location.timeZoneId)
     val tomorrowSuffix = if (nextTarget.isTomorrow) " (غداً)" else ""
     val title = "${nextTarget.prayerType.arabicName} في $formattedTime$tomorrowSuffix"
+    val appLabel = context.getString(R.string.app_name)
     val cityOnly = location.cityOnlyOrNull()
+    val remainingMs = (nextTarget.targetEpochMs - nowMs).coerceAtLeast(0L)
+    val elapsedBase = SystemClock.elapsedRealtime() + remainingMs
+
+    val collapsedViews = RemoteViews(context.packageName, R.layout.notification_prayer_collapsed).apply {
+      setTextViewText(R.id.notif_next_prayer_title, title)
+      setTextViewText(R.id.notif_app_label, appLabel)
+      setChronometer(R.id.notif_countdown_chrono, elapsedBase, null, true)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        setChronometerCountDown(R.id.notif_countdown_chrono, true)
+      }
+    }
+
+    val expandedViews = RemoteViews(context.packageName, R.layout.notification_prayer_expanded).apply {
+      setTextViewText(R.id.notif_next_prayer_title, title)
+      setTextViewText(R.id.notif_app_label, appLabel)
+      setChronometer(R.id.notif_countdown_chrono, elapsedBase, null, true)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        setChronometerCountDown(R.id.notif_countdown_chrono, true)
+      }
+      if (!cityOnly.isNullOrBlank()) {
+        setViewVisibility(R.id.notif_location_label, View.VISIBLE)
+        setTextViewText(R.id.notif_location_label, cityOnly)
+      } else {
+        setViewVisibility(R.id.notif_location_label, View.GONE)
+      }
+
+      val activeRecord = if (nextTarget.isTomorrow) tomorrowRec else todayRec
+      val goldColor = ContextCompat.getColor(context.applicationContext, R.color.prayer_notif_gold)
+      val fardSlots = listOf(
+        Triple(PrayerType.FAJR, R.id.notif_p1_name, R.id.notif_p1_time),
+        Triple(PrayerType.DHUHR, R.id.notif_p2_name, R.id.notif_p2_time),
+        Triple(PrayerType.ASR, R.id.notif_p3_name, R.id.notif_p3_time),
+        Triple(PrayerType.MAGHRIB, R.id.notif_p4_name, R.id.notif_p4_time),
+        Triple(PrayerType.ISHA, R.id.notif_p5_name, R.id.notif_p5_time),
+      )
+      for ((prayer, nameId, timeId) in fardSlots) {
+        val prayerTimeText = PrayerFormatters.formatTime12hArabic(
+          activeRecord.epochFor(prayer),
+          location.timeZoneId,
+        )
+        val isNext = nextTarget.prayerType == prayer
+        if (isNext) {
+          val boldName = SpannableString(prayer.arabicName).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          }
+          val boldTime = SpannableString(prayerTimeText).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          }
+          setTextViewText(nameId, boldName)
+          setTextViewText(timeId, boldTime)
+          setTextColor(nameId, goldColor)
+          setTextColor(timeId, goldColor)
+        } else {
+          setTextViewText(nameId, prayer.arabicName)
+          setTextViewText(timeId, prayerTimeText)
+        }
+      }
+    }
 
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -266,12 +332,11 @@ object AdhanNotificationHelper {
       .setSmallIcon(R.drawable.ic_adhan_notification)
       .setColor(NOTIFICATION_ACCENT_COLOR)
       .setColorized(false)
-      .setSubText(context.getString(R.string.app_name))
       .setContentTitle(title)
-      .setWhen(nextTarget.targetEpochMs)
-      .setShowWhen(true)
-      .setUsesChronometer(true)
-      .setChronometerCountDown(true)
+      .setShowWhen(false)
+      .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+      .setCustomContentView(collapsedViews)
+      .setCustomBigContentView(expandedViews)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setSilent(true)

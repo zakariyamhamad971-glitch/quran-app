@@ -128,6 +128,7 @@ fun PrayerHomeScreen(
   var showPrayerSettings by rememberSaveable { mutableStateOf(false) }
   var showAdhanSettings by rememberSaveable { mutableStateOf(false) }
   var showMuadhinsSheet by rememberSaveable { mutableStateOf(false) }
+  var muadhinsTargetPrayer by rememberSaveable { mutableStateOf<PrayerType?>(null) }
   var editingSoundPrayer by rememberSaveable { mutableStateOf<PrayerType?>(null) }
 
   DisposableEffect(lifecycleOwner) {
@@ -218,7 +219,10 @@ fun PrayerHomeScreen(
                 onRequestLocation = onRequestCoarseLocation,
                 onTogglePrayerCompleted = prayerViewModel::togglePrayerCompleted,
                 onOpenPrayerSound = { editingSoundPrayer = it },
-                onOpenMuadhins = { showMuadhinsSheet = true },
+                onOpenMuadhins = {
+                  muadhinsTargetPrayer = null
+                  showMuadhinsSheet = true
+                },
                 onOpenAdhanSettings = { showAdhanSettings = true },
               )
             }
@@ -240,7 +244,10 @@ fun PrayerHomeScreen(
                 uiState = uiState,
                 onOpenPrayerSettings = { showPrayerSettings = true },
                 onOpenAdhanSettings = { showAdhanSettings = true },
-                onOpenMuadhins = { showMuadhinsSheet = true },
+                onOpenMuadhins = {
+                  muadhinsTargetPrayer = null
+                  showMuadhinsSheet = true
+                },
                 onRefreshLocation = onRequestCoarseLocation,
               )
             }
@@ -265,7 +272,10 @@ fun PrayerHomeScreen(
               onRequestLocation = onRequestCoarseLocation,
               onTogglePrayerCompleted = prayerViewModel::togglePrayerCompleted,
               onOpenPrayerSound = { editingSoundPrayer = it },
-              onOpenMuadhins = { showMuadhinsSheet = true },
+              onOpenMuadhins = {
+                muadhinsTargetPrayer = null
+                showMuadhinsSheet = true
+              },
               onOpenAdhanSettings = { showAdhanSettings = true },
             )
 
@@ -284,7 +294,7 @@ fun PrayerHomeScreen(
     }
   }
 
-  if (showPrayerSettings) {
+  if (showPrayerSettings && !showMuadhinsSheet) {
     PrayerSettingsSheet(
       settings = uiState.settings,
       onSelectMethod = prayerViewModel::setCalculationMethod,
@@ -298,7 +308,7 @@ fun PrayerHomeScreen(
     )
   }
 
-  if (showAdhanSettings) {
+  if (showAdhanSettings && !showMuadhinsSheet) {
     AdhanAlarmsManagementSheet(
       adhanSettings = uiState.adhanSettings,
       isTestPlaying = uiState.isTestAdhanPlaying,
@@ -310,9 +320,17 @@ fun PrayerHomeScreen(
       onToggleShortAlertOnly = prayerViewModel::setAdhanShortAlertOnly,
       onSelectBackground = prayerViewModel::setAdhanBackground,
       onEditPrayerSound = { editingSoundPrayer = it },
-      onOpenMuadhinLibrary = { showMuadhinsSheet = true },
+      onOpenMuadhinLibrary = {
+        muadhinsTargetPrayer = null
+        showMuadhinsSheet = true
+      },
       onSavePrayerConfig = prayerViewModel::updatePrayerAlarmConfig,
       onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
+      muezzinNotes = uiState.muezzinNotes,
+      recording404Counts = uiState.muezzin404Counts,
+      onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+      onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+      onClear404Failure = prayerViewModel::clearMuezzin404Failure,
       onUpdateIqamaConfig = prayerViewModel::updateIqamaConfig,
       onTestAdhanNow = { prayerViewModel.startTestAdhan10s() },
       onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
@@ -330,6 +348,33 @@ fun PrayerHomeScreen(
     )
   }
 
+  if (!showMuadhinsSheet) {
+    editingSoundPrayer?.let { targetPrayer ->
+      PrayerSoundConfigSheet(
+        prayerType = targetPrayer,
+        currentConfig = uiState.adhanSettings.configFor(targetPrayer),
+        isTestPlaying = uiState.isTestAdhanPlaying,
+        muezzinNotes = uiState.muezzinNotes,
+        recording404Counts = uiState.muezzin404Counts,
+        onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+        onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+        onClear404Failure = prayerViewModel::clearMuezzin404Failure,
+        onOpenMuadhinLibrary = {
+          muadhinsTargetPrayer = targetPrayer
+          showMuadhinsSheet = true
+        },
+        onSaveConfig = { cfg -> prayerViewModel.updatePrayerAlarmConfig(targetPrayer, cfg) },
+        onApplyToAllPrayers = { cfg -> prayerViewModel.applyAlarmConfigToAllPrayers(cfg) },
+        onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
+        onTestAdhanNow = { cfg ->
+          prayerViewModel.startTestAdhan10s(prayerType = targetPrayer, configOverride = cfg)
+        },
+        onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
+        onDismiss = { editingSoundPrayer = null },
+      )
+    }
+  }
+
   if (showMuadhinsSheet) {
     val selectedIds = remember(uiState.adhanSettings) {
       PrayerType.entries.mapNotNull { t ->
@@ -338,8 +383,14 @@ fun PrayerHomeScreen(
       }.toSet()
     }
     MuadhinPickerSheet(
-      prayerType = null,
+      prayerType = muadhinsTargetPrayer,
+      currentConfig = muadhinsTargetPrayer?.let { uiState.adhanSettings.configFor(it) } ?: PrayerAlarmConfig(),
       selectedMuezzinIds = selectedIds,
+      muezzinNotes = uiState.muezzinNotes,
+      recording404Counts = uiState.muezzin404Counts,
+      onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,
+      onRecord404Failure = prayerViewModel::recordMuezzin404Failure,
+      onClear404Failure = prayerViewModel::clearMuezzin404Failure,
       onSelectForPrayer = { targetPrayer, group, rec ->
         prayerViewModel.updatePrayerAlarmConfig(
           targetPrayer,
@@ -357,23 +408,10 @@ fun PrayerHomeScreen(
       onSelectForAllPrayers = { group, rec ->
         prayerViewModel.applyMuezzinToAllPrayersWithFajrPreference(group, rec)
       },
-      onDismiss = { showMuadhinsSheet = false },
-    )
-  }
-
-  editingSoundPrayer?.let { targetPrayer ->
-    PrayerSoundConfigSheet(
-      prayerType = targetPrayer,
-      currentConfig = uiState.adhanSettings.configFor(targetPrayer),
-      isTestPlaying = uiState.isTestAdhanPlaying,
-      onSaveConfig = { cfg -> prayerViewModel.updatePrayerAlarmConfig(targetPrayer, cfg) },
-      onApplyToAllPrayers = { cfg -> prayerViewModel.applyAlarmConfigToAllPrayers(cfg) },
-      onApplyMuezzinToAllWithFajr = prayerViewModel::applyMuezzinToAllPrayersWithFajrPreference,
-      onTestAdhanNow = { cfg ->
-        prayerViewModel.startTestAdhan10s(prayerType = targetPrayer, configOverride = cfg)
+      onDismiss = {
+        showMuadhinsSheet = false
+        muadhinsTargetPrayer = null
       },
-      onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
-      onDismiss = { editingSoundPrayer = null },
     )
   }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="prayer_notif_gold">#FFE0C068</color>
+    <color name="prayer_notif_text_primary">#FFF3F5F4</color>
+    <color name="prayer_notif_text_secondary">#FFB8C2BF</color>
+    <color name="prayer_notif_divider">#26FFFFFF</color>
+</resources>
