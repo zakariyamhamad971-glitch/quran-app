@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import com.example.ui.CrashActivity
 import java.io.File
@@ -9,7 +10,17 @@ import java.io.StringWriter
 
 class QabasatApplication : Application() {
 
+  override fun attachBaseContext(base: Context?) {
+    super.attachBaseContext(base)
+    installUncaughtExceptionHandler()
+  }
+
   override fun onCreate() {
+    installUncaughtExceptionHandler()
+    super.onCreate()
+  }
+
+  private fun installUncaughtExceptionHandler() {
     val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
       runCatching {
@@ -18,7 +29,7 @@ class QabasatApplication : Application() {
         throwable.printStackTrace(pw)
         val stackTraceStr = sw.toString()
 
-        val crashFile = File(filesDir, "last_crash.txt")
+        val crashFile = File(filesDir, "crash_last.txt")
         crashFile.writeText(stackTraceStr, Charsets.UTF_8)
 
         val intent = Intent(this, CrashActivity::class.java).apply {
@@ -38,7 +49,5 @@ class QabasatApplication : Application() {
         System.exit(10)
       }
     }
-
-    super.onCreate()
   }
 }

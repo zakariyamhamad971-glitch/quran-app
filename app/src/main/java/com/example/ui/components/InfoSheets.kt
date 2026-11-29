@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import java.io.File
 import com.example.BuildConfig
 import com.example.data.integrity.AssetHashStatus
 import com.example.data.pdf.ColorSwatchStyle
@@ -470,11 +472,63 @@ fun CreditsAndIntegrityDialog(
       )
     },
     text = {
+      val context = LocalContext.current
+      val clipboardManager = LocalClipboardManager.current
+      var crashText by remember { mutableStateOf("") }
+      LaunchedEffect(Unit) {
+        crashText = runCatching {
+          val f = File(context.filesDir, "crash_last.txt")
+          if (f.exists()) f.readText(Charsets.UTF_8) else "لا توجد أخطاء مسجلة"
+        }.getOrDefault("لا توجد أخطاء مسجلة")
+      }
+
       Column(
         modifier = Modifier
           .fillMaxWidth()
           .verticalScroll(rememberScrollState()),
       ) {
+        Surface(
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .testTag("about_last_error_card"),
+        ) {
+          Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "آخر خطأ (crash_last.txt)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+              if (crashText.isNotBlank() && crashText != "لا توجد أخطاء مسجلة") {
+                TextButton(
+                  onClick = {
+                    clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(crashText))
+                  },
+                  modifier = Modifier.testTag("copy_last_error_button"),
+                ) {
+                  Text("نسخ الخطأ")
+                }
+              }
+            }
+            Text(
+              text = crashText.ifBlank { "لا توجد أخطاء مسجلة" },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 8,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
         if (tajweedRenderPathLabel.isNotBlank() || androidApiLevelText.isNotBlank()) {
           Surface(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
