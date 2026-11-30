@@ -174,6 +174,22 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  fun repostPersistentNotificationNow() {
+    lastSyncedAlarmSignature = null
+    viewModelScope.launch {
+      val persisted = preferences.readPrayerPreferencesOnce()
+      withContext(Dispatchers.IO) {
+        com.example.data.prayer.AdhanNotificationHelper.refreshPersistentCountdownNotification(
+          context = getApplication(),
+          settings = persisted.settings,
+          adhanSettings = persisted.adhanSettings,
+          cachedSchedule = persisted.cachedSchedule,
+          repository = repository,
+        )
+      }
+    }
+  }
+
   private fun observePrayerRolloverTicker() {
     viewModelScope.launch {
       while (isActive) {
@@ -381,6 +397,16 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     selectedRecording: com.example.data.prayer.AdhanRecordingItem,
   ) {
     viewModelScope.launch {
+      val isCustomFajrOnly =
+        selectedRecording.id.startsWith(com.example.data.prayer.AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX) &&
+          selectedRecording.isFajr
+      if (isCustomFajrOnly) {
+        preferences.savePrayerAlarmConfig(
+          PrayerType.FAJR,
+          com.example.data.prayer.buildAlarmConfigForMuezzinRecording(group, selectedRecording),
+        )
+        return@launch
+      }
       for (type in PrayerType.entries) {
         if (type == PrayerType.SUNRISE) continue
         val rec = com.example.data.prayer.KiwifuAdhanParser.selectRecordingForPrayer(
@@ -388,15 +414,7 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
           preferredRecording = selectedRecording,
           prayerType = type,
         )
-        val cfg = PrayerAlarmConfig(
-          mode = com.example.data.prayer.PrayerAlarmMode.MUEZZIN,
-          muezzinId = rec.id,
-          muezzinGroupId = group.id,
-          recordingFileName = rec.fileName,
-          recordingSizeBytes = rec.sizeBytes,
-          customDisplayName = group.arabicName,
-          customUri = rec.primaryUrl,
-        )
+        val cfg = com.example.data.prayer.buildAlarmConfigForMuezzinRecording(group, rec)
         preferences.savePrayerAlarmConfig(type, cfg)
       }
     }

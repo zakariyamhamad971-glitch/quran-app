@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Sunset / Maghrib icon: sun sinking into horizon with ripples and downward arrow -->
+    <!-- Sun half-circle -->
+    <path
+        android:fillColor="@color/prayer_notif_gold"
+        android:pathData="M 6.5,14.0 A 5.5,5.5 0 0,1 17.5,14.0 Z" />
+    <!-- Horizon line -->
+    <path
+        android:fillColor="@color/prayer_notif_gold"
+        android:pathData="M 2.0,15.5 L 22.0,15.5 L 22.0,17.0 L 2.0,17.0 Z" />
+    <!-- Reflection ripples -->
+    <path
+        android:fillColor="@color/prayer_notif_gold"
+        android:pathData="M 5.0,18.5 L 19.0,18.5 L 19.0,19.7 L 5.0,19.7 Z" />
+    <path
+        android:fillColor="@color/prayer_notif_gold"
+        android:pathData="M 8.0,21.0 L 16.0,21.0 L 16.0,22.0 L 8.0,22.0 Z" />
+    <!-- Downward setting arrow -->
+    <path
+        android:fillColor="@color/prayer_notif_gold"
+        android:pathData="M 11.2,5.0 L 12.8,5.0 L 12.8,9.5 L 14.5,9.5 L 12.0,12.0 L 9.5,9.5 L 11.2,9.5 Z" />
+</vector>

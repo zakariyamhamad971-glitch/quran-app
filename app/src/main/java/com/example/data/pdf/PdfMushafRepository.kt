@@ -553,14 +553,20 @@ class PdfMushafRepository(
     if (!manifestCacheFile.exists() || manifestCacheFile.length() == 0L) return emptyList()
     return runCatching {
       PdfManifestParser.parseManifestJson(manifestCacheFile.readText())
-    }.getOrDefault(emptyList())
+    }.getOrElse {
+      runCatching { manifestCacheFile.delete() }
+      emptyList()
+    }
   }
 
   fun readCachedColorsGuideOrNull(): ColorsGuideData? {
     if (!colorsGuideCacheFile.exists() || colorsGuideCacheFile.length() == 0L) return null
     return runCatching {
       ColorsGuideParser.parseColorsGuideJson(colorsGuideCacheFile.readText())
-    }.getOrNull()
+    }.getOrElse {
+      runCatching { colorsGuideCacheFile.delete() }
+      null
+    }
   }
 
   suspend fun fetchColorsGuide(): Result<ColorsGuideData> = withContext(Dispatchers.IO) {
@@ -608,10 +614,12 @@ class PdfMushafRepository(
 
     val localThumb = thumbFile(entry.id)
     if (localThumb.exists() && localThumb.length() > 64L) {
-      decodeSampledThumb(localThumb)?.let { bmp ->
-        thumbMemoryCache[entry.id] = bmp
-        return@withContext bmp
+      val decoded = runCatching { decodeSampledThumb(localThumb) }.getOrNull()
+      if (decoded != null) {
+        thumbMemoryCache[entry.id] = decoded
+        return@withContext decoded
       }
+      runCatching { localThumb.delete() }
     }
 
     val url = "$MUSHAF_BASE_URL${entry.thumb}"

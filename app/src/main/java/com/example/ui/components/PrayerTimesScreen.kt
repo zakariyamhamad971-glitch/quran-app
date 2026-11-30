@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.MyLocation
@@ -98,6 +99,7 @@ import com.example.data.prayer.PrayerAlarmConfig
 import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerFormatters
 import com.example.data.prayer.PrayerType
+import com.example.data.prayer.buildAlarmConfigForMuezzinRecording
 import com.example.data.quran.SurahMeta
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatDeepGreen
@@ -121,6 +123,8 @@ fun PrayerHomeScreen(
   onOpenMushafIndex: () -> Unit,
   onResumeReader: () -> Unit,
   onOpenAppSettings: () -> Unit,
+  onOpenQibla: () -> Unit = {},
+  applyBottomNavInsets: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val uiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
@@ -177,7 +181,7 @@ fun PrayerHomeScreen(
       modifier = Modifier
         .fillMaxSize()
         .windowInsetsPadding(WindowInsets.statusBars)
-        .windowInsetsPadding(WindowInsets.navigationBars),
+        .let { if (applyBottomNavInsets) it.windowInsetsPadding(WindowInsets.navigationBars) else it },
     ) {
       HomeTopBar(
         isDarkTheme = isDarkTheme,
@@ -224,6 +228,7 @@ fun PrayerHomeScreen(
                   showMuadhinsSheet = true
                 },
                 onOpenAdhanSettings = { showAdhanSettings = true },
+                onOpenQibla = onOpenQibla,
               )
             }
 
@@ -277,6 +282,7 @@ fun PrayerHomeScreen(
                 showMuadhinsSheet = true
               },
               onOpenAdhanSettings = { showAdhanSettings = true },
+              onOpenQibla = onOpenQibla,
             )
 
             MushafHomeTile(
@@ -334,6 +340,7 @@ fun PrayerHomeScreen(
       onUpdateIqamaConfig = prayerViewModel::updateIqamaConfig,
       onTestAdhanNow = { prayerViewModel.startTestAdhan10s() },
       onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
+      onRepostNotification = prayerViewModel::repostPersistentNotificationNow,
       prayerSettings = uiState.settings,
       onSelectMethod = prayerViewModel::setCalculationMethod,
       onResetMethodToCountryDefault = prayerViewModel::resetMethodToCountryDefault,
@@ -394,15 +401,7 @@ fun PrayerHomeScreen(
       onSelectForPrayer = { targetPrayer, group, rec ->
         prayerViewModel.updatePrayerAlarmConfig(
           targetPrayer,
-          PrayerAlarmConfig(
-            mode = PrayerAlarmMode.MUEZZIN,
-            muezzinId = rec.id,
-            muezzinGroupId = group.id,
-            recordingFileName = rec.fileName,
-            recordingSizeBytes = rec.sizeBytes,
-            customDisplayName = group.arabicName,
-            customUri = rec.primaryUrl,
-          ),
+          buildAlarmConfigForMuezzinRecording(group, rec),
         )
       },
       onSelectForAllPrayers = { group, rec ->
@@ -501,6 +500,7 @@ private fun PrayerTimesMainCard(
   onOpenPrayerSound: (PrayerType) -> Unit,
   onOpenMuadhins: () -> Unit,
   onOpenAdhanSettings: () -> Unit,
+  onOpenQibla: () -> Unit = {},
 ) {
   val cardContainer = if (isDarkTheme) {
     Color(0xFF0C201D).copy(alpha = 0.90f)
@@ -616,6 +616,7 @@ private fun PrayerTimesMainCard(
           gregorianDateText = uiState.gregorianDateText,
           hijriDateText = uiState.hijriDateText,
           isDarkTheme = isDarkTheme,
+          onOpenQibla = onOpenQibla,
         )
 
         Spacer(Modifier.height(14.dp))
@@ -796,6 +797,7 @@ private fun NextPrayerHeroSection(
   gregorianDateText: String,
   hijriDateText: String,
   isDarkTheme: Boolean,
+  onOpenQibla: () -> Unit = {},
 ) {
   val heroBg = if (isDarkTheme) {
     Color(0xFF143530)
@@ -816,7 +818,7 @@ private fun NextPrayerHeroSection(
         .fillMaxWidth()
         .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-      // Top row: Prominent live current time + small Sun/Moon daytime/nighttime icon
+      // Top row: Prominent live current time + Sun/Moon pill + large clear Qibla compass shortcut
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -834,26 +836,51 @@ private fun NextPrayerHeroSection(
           )
         }
 
-        Surface(
-          shape = RoundedCornerShape(50),
-          color = Color.White.copy(alpha = 0.14f),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          Surface(
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.22f),
+            border = BorderStroke(1.5.dp, goldAccent.copy(alpha = 0.78f)),
+            modifier = Modifier
+              .size(50.dp)
+              .clip(CircleShape)
+              .clickable(onClick = onOpenQibla)
+              .testTag("prayer_open_qibla_button"),
           ) {
-            Icon(
-              imageVector = if (isDaytime) Icons.Filled.WbSunny else Icons.Filled.NightsStay,
-              contentDescription = if (isDaytime) "نهاراً" else "ليلاً",
-              tint = goldAccent,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-              text = if (isDaytime) "نهار" else "ليل",
-              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-              color = Color.White.copy(alpha = 0.9f),
-            )
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.Explore,
+                contentDescription = "فتح بوصلة القبلة",
+                tint = goldAccent,
+                modifier = Modifier.size(28.dp),
+              )
+            }
+          }
+
+          Surface(
+            shape = RoundedCornerShape(50),
+            color = Color.White.copy(alpha = 0.14f),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = if (isDaytime) Icons.Filled.WbSunny else Icons.Filled.NightsStay,
+                contentDescription = if (isDaytime) "نهاراً" else "ليلاً",
+                tint = goldAccent,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(Modifier.width(5.dp))
+              Text(
+                text = if (isDaytime) "نهار" else "ليل",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White.copy(alpha = 0.9f),
+              )
+            }
           }
         }
       }

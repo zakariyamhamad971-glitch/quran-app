@@ -595,7 +595,10 @@ class TafsirRegistryRepository(
       val provider = providers.firstOrNull() ?: return null
       val raw = cacheFile.readText(Charsets.UTF_8)
       parseEditionsJson(raw, provider).takeIf { it.isNotEmpty() }
-    }.getOrNull()
+    }.getOrElse {
+      runCatching { cacheFile.delete() }
+      null
+    }
   }
 
   private fun writeCachedCatalogRaw(raw: String) {

@@ -1,13 +1,20 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.ui.components.FullReciterManagerScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,6 +67,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -117,6 +125,7 @@ import com.example.data.audio.VerifiedReciter
 import com.example.data.prayer.PrayerAlarmConfig
 import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerType
+import com.example.data.prayer.buildAlarmConfigForMuezzinRecording
 import com.example.data.prefs.BackgroundTheme
 import com.example.data.prefs.PageViewMode
 import com.example.data.quran.MushafDownloadState
@@ -139,6 +148,7 @@ import com.example.ui.components.PageSelectionRootRect
 import com.example.ui.components.PlaybackControlSheet
 import com.example.ui.components.PrayerHomeScreen
 import com.example.ui.components.PrayerSoundConfigSheet
+import com.example.ui.components.QiblaScreen
 import com.example.ui.components.ReaderBottomAudioButtons
 import com.example.ui.components.ReciterDownloadsScreen
 import com.example.ui.components.ReciterPickerSheet
@@ -147,12 +157,16 @@ import com.example.ui.components.TafsirTranslationsManagerScreen
 import com.example.ui.components.TajweedLegendSheet
 import com.example.ui.components.VerseInsightsSheet
 import com.example.ui.components.rememberNotificationPermissionRequester
+import com.example.ui.navigation.AppSection
+import com.example.ui.navigation.QabasatBottomNavigationBar
+import com.example.ui.navigation.QabasatSideNavigationRail
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatNightGold
 import com.example.update.AppUpdateState
 import com.example.viewmodel.PageLoadState
 import com.example.viewmodel.PrayerTimesViewModel
 import com.example.viewmodel.QabasatViewModel
+import com.example.viewmodel.QiblaViewModel
 import com.example.viewmodel.VerseInsightsUiState
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -168,6 +182,11 @@ private enum class ReaderAudioSheet {
   PLAYBACK,
 }
 
+private enum class PendingMushafDestination {
+  INDEX,
+  READER,
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
   is Activity -> this
   is ContextWrapper -> baseContext.findActivity()
@@ -178,25 +197,14 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 fun ReaderScreen(
   viewModel: QabasatViewModel,
 ) {
-  val downloadedMushafIds by viewModel.downloadedMushafIdsState.collectAsStateWithLifecycle()
-  val activeMushafIsPdf by viewModel.activeMushafIsPdfState.collectAsStateWithLifecycle()
-  val downloadStates by viewModel.mushafDownloadManager.states.collectAsStateWithLifecycle()
-
-  if (downloadedMushafIds.isEmpty() && !activeMushafIsPdf) {
-    MushafSelectorScreen(
-      downloadStates = downloadStates,
-      onStartDownload = remember(viewModel) { { item -> viewModel.startMushafDownload(item) } },
-      onCancelDownload = remember(viewModel) { { id -> viewModel.cancelMushafDownload(id) } },
-    )
-  } else {
-    ReaderScreenContent(viewModel = viewModel)
-  }
+  ReaderScreenContent(viewModel = viewModel)
 }
 
 @Composable
 private fun ReaderScreenContent(
   viewModel: QabasatViewModel,
   prayerViewModel: PrayerTimesViewModel = viewModel(),
+  qiblaViewModel: QiblaViewModel = viewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val downloadedKeys by viewModel.downloadedAudioKeys.collectAsStateWithLifecycle()
@@ -219,8 +227,17 @@ private fun ReaderScreenContent(
   }
 
   var isHomeOpen by rememberSaveable { mutableStateOf(true) }
+  var isQiblaOpen by rememberSaveable { mutableStateOf(false) }
   var isIndexOpen by rememberSaveable { mutableStateOf(false) }
   var hasSelectedSurah by rememberSaveable { mutableStateOf(false) }
+  var pendingMushafDestination by rememberSaveable { mutableStateOf<PendingMushafDestination?>(null) }
+  val downloadedMushafIds by viewModel.downloadedMushafIdsState.collectAsStateWithLifecycle()
+  val activeMushafIsPdf by viewModel.activeMushafIsPdfState.collectAsStateWithLifecycle()
+  val offlinePdfIds by viewModel.offlinePdfIds.collectAsStateWithLifecycle()
+  val mushafDownloadStates by viewModel.mushafDownloadManager.states.collectAsStateWithLifecycle()
+  val hasDownloadedMushaf = downloadedMushafIds.isNotEmpty() || activeMushafIsPdf || offlinePdfIds.isNotEmpty()
+  val hasPromptedNotificationPermission by viewModel.hasPromptedNotificationPermissionState.collectAsStateWithLifecycle()
+
   var isChromeVisible by rememberSaveable { mutableStateOf(true) }
   var isCompactPlayerDocked by rememberSaveable { mutableStateOf(false) }
   var showCompactReciterPopup by remember { mutableStateOf(false) }
@@ -238,6 +255,13 @@ private fun ReaderScreenContent(
   var showCreditsDialog by remember { mutableStateOf(false) }
   var insightsInitialFilter by remember { mutableStateOf(InsightsSourceFilter.ALL) }
   val requestNotifPermissionIfNeeded = rememberNotificationPermissionRequester()
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { isGranted ->
+    if (isGranted) {
+      prayerViewModel.refreshAlarmsAndNotification()
+    }
+  }
 
   var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
   var sheetTopInRootWindow by remember { mutableStateOf<Float?>(null) }
@@ -254,8 +278,8 @@ private fun ReaderScreenContent(
       isCompactPlayerDocked = true
     }
   }
-  LaunchedEffect(isChromeVisible, isIndexOpen, isHomeOpen) {
-    if (!isChromeVisible || isIndexOpen || isHomeOpen) {
+  LaunchedEffect(isChromeVisible, isIndexOpen, isHomeOpen, isQiblaOpen) {
+    if (!isChromeVisible || isIndexOpen || isHomeOpen || isQiblaOpen) {
       showCompactReciterPopup = false
     }
   }
@@ -311,15 +335,61 @@ private fun ReaderScreenContent(
     }
   }
   val view = LocalView.current
-
+  val appContext = LocalContext.current.applicationContext
   LaunchedEffect(Unit) {
-    val activity = view.context.findActivity() ?: return@LaunchedEffect
-    val controller = WindowCompat.getInsetsController(activity.window, view)
-    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-    controller.hide(WindowInsetsCompat.Type.systemBars())
+    val activity = view.context.findActivity()
+    if (activity != null) {
+      val controller = WindowCompat.getInsetsController(activity.window, view)
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+    prayerViewModel.refreshAlarmsAndNotification()
   }
 
-  BackHandler(enabled = !isHomeOpen) {
+  LaunchedEffect(hasPromptedNotificationPermission) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      hasPromptedNotificationPermission == false
+    ) {
+      viewModel.markNotificationPermissionPrompted()
+      val isGranted = ContextCompat.checkSelfPermission(
+        appContext,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!isGranted) {
+        runCatching {
+          notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }
+    }
+  }
+
+  LaunchedEffect(pendingMushafDestination, hasDownloadedMushaf) {
+    val destination = pendingMushafDestination ?: return@LaunchedEffect
+    if (hasDownloadedMushaf) {
+      pendingMushafDestination = null
+      when (destination) {
+        PendingMushafDestination.INDEX -> {
+          isQiblaOpen = false
+          isHomeOpen = false
+          isIndexOpen = true
+        }
+        PendingMushafDestination.READER -> {
+          hasSelectedSurah = true
+          isQiblaOpen = false
+          isHomeOpen = false
+          isIndexOpen = false
+          viewModel.ensureCurrentPageLoaded()
+        }
+      }
+    }
+  }
+
+  BackHandler(enabled = isQiblaOpen && !isIndexOpen) {
+    isQiblaOpen = false
+    isHomeOpen = true
+  }
+
+  BackHandler(enabled = !isHomeOpen && !isQiblaOpen) {
     when {
       isInsightsOpen -> viewModel.dismissVerseInsights()
       selectedVerseKeys.isNotEmpty() -> viewModel.clearVerseSelection()
@@ -364,8 +434,8 @@ private fun ReaderScreenContent(
       }
     }
 
-    LaunchedEffect(visiblePagesSet, isHomeOpen, isIndexOpen) {
-      if (isHomeOpen || isIndexOpen) {
+    LaunchedEffect(visiblePagesSet, isHomeOpen, isIndexOpen, isQiblaOpen) {
+      if (isHomeOpen || isIndexOpen || isQiblaOpen) {
         activeQuarterBannerText = null
         return@LaunchedEffect
       }
@@ -432,8 +502,31 @@ private fun ReaderScreenContent(
       label = "mushaf_sheet_scroll_shift",
     )
 
+    val openIndexOrDownload: () -> Unit = {
+      if (hasDownloadedMushaf) {
+        pendingMushafDestination = null
+        isQiblaOpen = false
+        isHomeOpen = false
+        isIndexOpen = true
+      } else {
+        pendingMushafDestination = PendingMushafDestination.INDEX
+      }
+    }
+    val openReaderOrDownload: () -> Unit = {
+      if (hasDownloadedMushaf) {
+        pendingMushafDestination = null
+        hasSelectedSurah = true
+        isQiblaOpen = false
+        isHomeOpen = false
+        isIndexOpen = false
+        viewModel.ensureCurrentPageLoaded()
+      } else {
+        pendingMushafDestination = PendingMushafDestination.READER
+      }
+    }
+
     // Main Mushaf page area stays fixed unless shifted upward to keep selected ayahs visible above insights sheet
-    if ((!isHomeOpen && !isIndexOpen) || hasSelectedSurah) {
+    if (((!isHomeOpen && !isIndexOpen && !isQiblaOpen) || hasSelectedSurah) && hasDownloadedMushaf) {
       ReaderPagerHost(
         currentPage = uiState.currentPage,
         effectiveTwoPageMode = effectiveTwoPageMode,
@@ -463,7 +556,7 @@ private fun ReaderScreenContent(
 
       // Top overlay bar (slides down from top without shifting the page)
       AnimatedVisibility(
-        visible = isChromeVisible && !isIndexOpen && !isHomeOpen,
+        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isQiblaOpen,
         enter = slideInVertically(animationSpec = tween(durationMillis = 240)) { -it } +
           fadeIn(animationSpec = tween(durationMillis = 180)),
         exit = slideOutVertically(animationSpec = tween(durationMillis = 220)) { -it } +
@@ -475,7 +568,7 @@ private fun ReaderScreenContent(
           effectiveTwoPageMode = effectiveTwoPageMode,
           isCompactWidth = maxWidth < 560.dp,
           onSelectPageViewMode = remember(viewModel) { { mode -> viewModel.setPageViewMode(mode) } },
-          onOpenIndex = remember { { isIndexOpen = true } },
+          onOpenIndex = openIndexOrDownload,
           onOpenMushafsManager = remember(viewModel) {
             {
               viewModel.loadPdfManifest()
@@ -501,7 +594,7 @@ private fun ReaderScreenContent(
 
       // Bottom audio overlay: docked compact player (plus anchored reciters popup) above the two round buttons
       AnimatedVisibility(
-        visible = isChromeVisible && !isIndexOpen && !isHomeOpen,
+        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isQiblaOpen,
         enter = slideInVertically(animationSpec = tween(durationMillis = 240)) { it } +
           fadeIn(animationSpec = tween(durationMillis = 180)),
         exit = slideOutVertically(animationSpec = tween(durationMillis = 220)) { it } +
@@ -564,25 +657,124 @@ private fun ReaderScreenContent(
       }
     }
 
-    if (isHomeOpen && !isIndexOpen) {
-      PrayerHomeScreen(
-        prayerViewModel = prayerViewModel,
-        surahs = uiState.surahs,
-        currentPage = uiState.currentPage,
-        isDarkTheme = isDarkTheme,
-        onToggleTheme = { viewModel.toggleDarkMode() },
-        onOpenMushafIndex = {
-          isHomeOpen = false
-          isIndexOpen = true
-        },
-        onResumeReader = {
-          hasSelectedSurah = true
-          isHomeOpen = false
-          isIndexOpen = false
-          viewModel.ensureCurrentPageLoaded()
-        },
-        onOpenAppSettings = { showSettingsSheet = true },
-      )
+    if ((isHomeOpen || isQiblaOpen) && !isIndexOpen) {
+      val useSideRail = maxWidth >= 600.dp && maxWidth > maxHeight
+      val activeNavSection = when {
+        showSettingsSheet -> AppSection.SETTINGS
+        showAdhanSettingsSheet -> AppSection.ALARMS
+        isQiblaOpen -> AppSection.QIBLA
+        else -> AppSection.PRAYERS
+      }
+      val onSelectNavSection: (AppSection) -> Unit = { section ->
+        when (section) {
+          AppSection.PRAYERS -> {
+            isQiblaOpen = false
+            isIndexOpen = false
+            isHomeOpen = true
+          }
+          AppSection.QURAN -> {
+            if (hasSelectedSurah) {
+              openReaderOrDownload()
+            } else {
+              openIndexOrDownload()
+            }
+          }
+          AppSection.QIBLA -> {
+            isHomeOpen = false
+            isIndexOpen = false
+            isQiblaOpen = true
+          }
+          AppSection.ALARMS -> {
+            showAdhanSettingsSheet = true
+          }
+          AppSection.SETTINGS -> {
+            showSettingsSheet = true
+          }
+        }
+      }
+
+      val isDarkNavSurface = isQiblaOpen || isDarkTheme
+      if (useSideRail) {
+        Row(modifier = Modifier.fillMaxSize()) {
+          QabasatSideNavigationRail(
+            selectedSection = activeNavSection,
+            isDarkSurface = isDarkNavSurface,
+            onSelectSection = onSelectNavSection,
+          )
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxHeight(),
+          ) {
+            if (isQiblaOpen) {
+              QiblaScreen(
+                viewModel = qiblaViewModel,
+                onBack = {
+                  isQiblaOpen = false
+                  isHomeOpen = true
+                },
+                applyBottomNavInsets = true,
+              )
+            } else {
+              PrayerHomeScreen(
+                prayerViewModel = prayerViewModel,
+                surahs = uiState.surahs,
+                currentPage = uiState.currentPage,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = { viewModel.toggleDarkMode() },
+                onOpenMushafIndex = openIndexOrDownload,
+                onResumeReader = openReaderOrDownload,
+                onOpenAppSettings = { showSettingsSheet = true },
+                onOpenQibla = {
+                  isHomeOpen = false
+                  isQiblaOpen = true
+                },
+                applyBottomNavInsets = true,
+              )
+            }
+          }
+        }
+      } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth(),
+          ) {
+            if (isQiblaOpen) {
+              QiblaScreen(
+                viewModel = qiblaViewModel,
+                onBack = {
+                  isQiblaOpen = false
+                  isHomeOpen = true
+                },
+                applyBottomNavInsets = false,
+              )
+            } else {
+              PrayerHomeScreen(
+                prayerViewModel = prayerViewModel,
+                surahs = uiState.surahs,
+                currentPage = uiState.currentPage,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = { viewModel.toggleDarkMode() },
+                onOpenMushafIndex = openIndexOrDownload,
+                onResumeReader = openReaderOrDownload,
+                onOpenAppSettings = { showSettingsSheet = true },
+                onOpenQibla = {
+                  isHomeOpen = false
+                  isQiblaOpen = true
+                },
+                applyBottomNavInsets = false,
+              )
+            }
+          }
+          QabasatBottomNavigationBar(
+            selectedSection = activeNavSection,
+            isDarkSurface = isDarkNavSurface,
+            onSelectSection = onSelectNavSection,
+          )
+        }
+      }
     }
 
     if (isIndexOpen) {
@@ -803,6 +995,7 @@ private fun ReaderScreenContent(
         onUpdateIqamaConfig = prayerViewModel::updateIqamaConfig,
         onTestAdhanNow = { prayerViewModel.startTestAdhan10s() },
         onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
+        onRepostNotification = prayerViewModel::repostPersistentNotificationNow,
         prayerSettings = prayerUiState.settings,
         onSelectMethod = prayerViewModel::setCalculationMethod,
         onResetMethodToCountryDefault = prayerViewModel::resetMethodToCountryDefault,
@@ -865,15 +1058,7 @@ private fun ReaderScreenContent(
         onSelectForPrayer = { targetPrayer, group, rec ->
           prayerViewModel.updatePrayerAlarmConfig(
             targetPrayer,
-            PrayerAlarmConfig(
-              mode = PrayerAlarmMode.MUEZZIN,
-              muezzinId = rec.id,
-              muezzinGroupId = group.id,
-              recordingFileName = rec.fileName,
-              recordingSizeBytes = rec.sizeBytes,
-              customDisplayName = group.arabicName,
-              customUri = rec.primaryUrl,
-            ),
+            buildAlarmConfigForMuezzinRecording(group, rec),
           )
         },
         onSelectForAllPrayers = { group, rec ->
@@ -937,6 +1122,15 @@ private fun ReaderScreenContent(
         tajweedRenderPathLabel = uiState.tajweedRenderPathLabel,
         androidApiLevelText = uiState.androidApiLevelText,
         onDismiss = { showCreditsDialog = false },
+      )
+    }
+
+    if (pendingMushafDestination != null && !hasDownloadedMushaf) {
+      MushafSelectorScreen(
+        downloadStates = mushafDownloadStates,
+        onStartDownload = remember(viewModel) { { item -> viewModel.startMushafDownload(item) } },
+        onCancelDownload = remember(viewModel) { { id -> viewModel.cancelMushafDownload(id) } },
+        onClose = { pendingMushafDestination = null },
       )
     }
 

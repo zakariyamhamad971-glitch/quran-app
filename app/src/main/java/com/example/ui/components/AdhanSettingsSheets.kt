@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
@@ -40,11 +41,14 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -100,6 +104,7 @@ import com.example.data.prayer.PrayerFormatters
 import com.example.data.prayer.PrayerHighLatitudeRule
 import com.example.data.prayer.PrayerSettingsState
 import com.example.data.prayer.PrayerType
+import com.example.data.prayer.buildAlarmConfigForMuezzinRecording
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -151,31 +156,18 @@ fun PrayerSoundConfigSheet(
       onRecord404Failure = onRecord404Failure,
       onClear404Failure = onClear404Failure,
       onSelectForPrayer = { _, group, rec ->
-        val cfg = PrayerAlarmConfig(
-          mode = PrayerAlarmMode.MUEZZIN,
-          muezzinId = rec.id,
-          muezzinGroupId = group.id,
-          recordingFileName = rec.fileName,
-          recordingSizeBytes = rec.sizeBytes,
-          customDisplayName = group.arabicName,
-          customUri = rec.primaryUrl,
-        )
-        onSaveConfig(cfg)
+        onSaveConfig(buildAlarmConfigForMuezzinRecording(group, rec))
       },
       onSelectForAllPrayers = { group, rec ->
         if (onApplyMuezzinToAllWithFajr != null) {
           onApplyMuezzinToAllWithFajr(group, rec)
         } else {
-          val cfg = PrayerAlarmConfig(
-            mode = PrayerAlarmMode.MUEZZIN,
-            muezzinId = rec.id,
-            muezzinGroupId = group.id,
-            recordingFileName = rec.fileName,
-            recordingSizeBytes = rec.sizeBytes,
-            customDisplayName = group.arabicName,
-            customUri = rec.primaryUrl,
-          )
-          onApplyToAllPrayers(cfg)
+          val isCustomFajrOnly = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX) && rec.isFajr
+          if (isCustomFajrOnly) {
+            onSaveConfig(buildAlarmConfigForMuezzinRecording(group, rec))
+          } else {
+            onApplyToAllPrayers(buildAlarmConfigForMuezzinRecording(group, rec))
+          }
         }
       },
       onDismiss = { showMuadhinPicker = false },
@@ -409,6 +401,7 @@ fun AdhanAlarmsManagementSheet(
   onUpdateIqamaConfig: (PrayerType, IqamaConfig) -> Unit = { _, _ -> },
   onTestAdhanNow: () -> Unit,
   onStopTestAdhan: () -> Unit,
+  onRepostNotification: () -> Unit = {},
   prayerSettings: PrayerSettingsState? = null,
   initialTab: Int = 0,
   onSelectMethod: (PrayerCalculationMethod) -> Unit = {},
@@ -439,36 +432,21 @@ fun AdhanAlarmsManagementSheet(
       onRecord404Failure = onRecord404Failure,
       onClear404Failure = onClear404Failure,
       onSelectForPrayer = { targetPrayer, group, rec ->
-        val cfg = PrayerAlarmConfig(
-          mode = PrayerAlarmMode.MUEZZIN,
-          muezzinId = rec.id,
-          muezzinGroupId = group.id,
-          recordingFileName = rec.fileName,
-          recordingSizeBytes = rec.sizeBytes,
-          customDisplayName = group.arabicName,
-          customUri = rec.primaryUrl,
-        )
-        onSavePrayerConfig?.invoke(targetPrayer, cfg)
+        onSavePrayerConfig?.invoke(targetPrayer, buildAlarmConfigForMuezzinRecording(group, rec))
       },
       onSelectForAllPrayers = { group, rec ->
         if (onApplyMuezzinToAllWithFajr != null) {
           onApplyMuezzinToAllWithFajr(group, rec)
         } else {
-          for (t in PrayerType.entries) {
-            if (t == PrayerType.SUNRISE) continue
-            val chosen = KiwifuAdhanParser.selectRecordingForPrayer(group, rec, t)
-            onSavePrayerConfig?.invoke(
-              t,
-              PrayerAlarmConfig(
-                mode = PrayerAlarmMode.MUEZZIN,
-                muezzinId = chosen.id,
-                muezzinGroupId = group.id,
-                recordingFileName = chosen.fileName,
-                recordingSizeBytes = chosen.sizeBytes,
-                customDisplayName = group.arabicName,
-                customUri = chosen.primaryUrl,
-              ),
-            )
+          val isCustomFajrOnly = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX) && rec.isFajr
+          if (isCustomFajrOnly) {
+            onSavePrayerConfig?.invoke(PrayerType.FAJR, buildAlarmConfigForMuezzinRecording(group, rec))
+          } else {
+            for (t in PrayerType.entries) {
+              if (t == PrayerType.SUNRISE) continue
+              val chosen = KiwifuAdhanParser.selectRecordingForPrayer(group, rec, t)
+              onSavePrayerConfig?.invoke(t, buildAlarmConfigForMuezzinRecording(group, chosen))
+            }
           }
         }
       },
@@ -545,6 +523,7 @@ fun AdhanAlarmsManagementSheet(
           onUpdateIqamaConfig = onUpdateIqamaConfig,
           onTestAdhanNow = onTestAdhanNow,
           onStopTestAdhan = onStopTestAdhan,
+          onRepostNotification = onRepostNotification,
         )
       }
     }
@@ -567,6 +546,7 @@ fun AdhanControlsSection(
   onUpdateIqamaConfig: (PrayerType, IqamaConfig) -> Unit = { _, _ -> },
   onTestAdhanNow: () -> Unit,
   onStopTestAdhan: () -> Unit,
+  onRepostNotification: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
@@ -684,6 +664,175 @@ fun AdhanControlsSection(
           onCheckedChange = onTogglePersistentCountdown,
           modifier = Modifier.testTag("adhan_persistent_notif_switch"),
         )
+      }
+    }
+
+    // Diagnostics / Status Block for Persistent Countdown Notification
+    val notifPermissionGranted = remember(context, refreshTick) {
+      AdhanNotificationHelper.isPermissionGranted(context)
+    }
+    val countdownChannelEnabled = remember(context, refreshTick) {
+      AdhanNotificationHelper.isChannelEnabled(context)
+    }
+    val lastNotifPostMs = AdhanNotificationHelper.lastPostTimeMs
+
+    Surface(
+      shape = RoundedCornerShape(14.dp),
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = "حالة إشعار المواقيت الدائم",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        // Permission status row
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "إذن الإشعارات:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = if (notifPermissionGranted) Icons.Default.CheckCircle else Icons.Default.Cancel,
+              contentDescription = null,
+              tint = if (notifPermissionGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = if (notifPermissionGranted) "ممنوح" else "معطّل",
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+              color = if (notifPermissionGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+
+        // Channel enabled row
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "قناة الإشعار في النظام:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = if (countdownChannelEnabled) Icons.Default.CheckCircle else Icons.Default.Cancel,
+              contentDescription = null,
+              tint = if (countdownChannelEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = if (countdownChannelEnabled) "مفعّلة" else "معطّلة",
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+              color = if (countdownChannelEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+
+        // Last post time row
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "آخر ظهور للإشعار:",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = if (lastNotifPostMs > 0L) {
+              PrayerFormatters.formatTime12hArabic(lastNotifPostMs, java.util.TimeZone.getDefault().id)
+            } else {
+              "لم يُنشر بعد"
+            },
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+
+        Spacer(Modifier.height(2.dp))
+
+        // Action Buttons: Repost + Open Channel Settings
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = {
+              onRepostNotification()
+              refreshTick++
+            },
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 44.dp)
+              .testTag("adhan_repost_notification_button"),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          ) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("إعادة إظهار الإشعار", style = MaterialTheme.typography.labelMedium)
+          }
+
+          if (!countdownChannelEnabled) {
+            Button(
+              onClick = {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                  Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    putExtra(Settings.EXTRA_CHANNEL_ID, AdhanNotificationHelper.CHANNEL_PRAYER_COUNTDOWN)
+                  }
+                } else {
+                  Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                  }
+                }
+                context.startActivity(intent)
+              },
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .testTag("adhan_open_channel_settings_button"),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+              ),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+              Text("فتح إعدادات القناة", style = MaterialTheme.typography.labelMedium)
+            }
+          } else if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Button(
+              onClick = {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+              },
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .testTag("adhan_grant_notif_permission_button"),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+              Text("منح الإذن", style = MaterialTheme.typography.labelMedium)
+            }
+          }
+        }
       }
     }
 

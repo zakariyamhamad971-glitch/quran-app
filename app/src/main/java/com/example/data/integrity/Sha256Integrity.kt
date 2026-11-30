@@ -111,6 +111,13 @@ class VerifiedDiskCache(private val context: Context) {
     file
   }
 
+  suspend fun deleteFile(relativePath: String) = withContext(Dispatchers.IO) {
+    runCatching {
+      File(cacheRoot, relativePath).delete()
+      File(cacheRoot, "$relativePath.sha256").delete()
+    }
+  }
+
   suspend fun deleteTajweedCacheFiles() = withContext(Dispatchers.IO) {
     runCatching {
       val tajweedFontsDir = File(cacheRoot, "fonts/qcf_v4_raw")

@@ -9,6 +9,7 @@ import com.example.data.quran.CreditSourceInfo
 import com.example.data.quran.QuranApiClient
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.text.Collator
@@ -693,10 +694,29 @@ object KiwifuAdhanParser {
 
 class AdhanSoundRepository(private val context: Context) {
 
+  companion object {
+    const val CUSTOM_ADHAN_ID_PREFIX = "usr_"
+    const val CUSTOM_GROUP_ID_PREFIX = "usr_grp_"
+    const val MAX_CUSTOM_ADHAN_BYTES = 15L * 1024L * 1024L
+  }
+
   private fun muezzinsDir(): File {
     val dir = File(context.filesDir, "muezzins")
     if (!dir.exists()) dir.mkdirs()
     return dir
+  }
+
+  private fun customAdhanDir(): File {
+    val dir = File(context.filesDir, "custom_adhan")
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+  }
+
+  private fun customAdhanIndexFile(): File = File(customAdhanDir(), "custom_adhan_v1.json")
+
+  fun getCustomAdhanAudioFile(fileName: String): File {
+    val safeName = File(fileName).name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    return File(customAdhanDir(), safeName)
   }
 
   private fun listingCacheFile(): File = File(muezzinsDir(), "kiwifu_listing_v1.json")
@@ -846,7 +866,10 @@ class AdhanSoundRepository(private val context: Context) {
           }
         }
       }
-    }.getOrElse { emptyList() }
+    }.getOrElse {
+      runCatching { file.delete() }
+      emptyList()
+    }
   }
 
   private fun writeCachedListing(files: List<KiwifuRemoteFile>) {
@@ -873,7 +896,10 @@ class AdhanSoundRepository(private val context: Context) {
     runCatching {
       val metaFile = downloadedMetaFile()
       val root = if (metaFile.exists()) {
-        runCatching { JSONObject(metaFile.readText()) }.getOrElse { JSONObject() }
+        runCatching { JSONObject(metaFile.readText()) }.getOrElse {
+          metaFile.delete()
+          JSONObject()
+        }
       } else {
         JSONObject()
       }
@@ -890,8 +916,11 @@ class AdhanSoundRepository(private val context: Context) {
 
   private fun readDownloadedOfflineFiles(): List<KiwifuRemoteFile> {
     val dir = muezzinsDir()
-    val metaObj = downloadedMetaFile().takeIf { it.exists() }?.let {
-      runCatching { JSONObject(it.readText()) }.getOrNull()
+    val metaObj = downloadedMetaFile().takeIf { it.exists() }?.let { metaFile ->
+      runCatching { JSONObject(metaFile.readText()) }.getOrElse {
+        runCatching { metaFile.delete() }
+        null
+      }
     }
     return dir.listFiles()
       ?.filter { it.isFile && it.extension.equals("mp3", ignoreCase = true) && it.length() > 4096L }
@@ -935,14 +964,354 @@ class AdhanSoundRepository(private val context: Context) {
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
   }
 
+  private fun queryUriSize(uri: Uri): Long? {
+    return runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+        ?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+          } else {
+            null
+          }
+        }
+    }.getOrNull()
+  }
+
+  fun loadCustomAdhansSync(): List<CustomAdhanEntry> {
+    val file = customAdhanIndexFile()
+    if (!file.exists() || file.length() == 0L) return emptyList()
+    return runCatching {
+      val root = JSONObject(file.readText(Charsets.UTF_8))
+      val arr = root.optJSONArray("entries") ?: return emptyList()
+      buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("id", "").trim()
+          val fileName = obj.optString("fileName", "").trim()
+          val muezzinName = obj.optString("muezzinName", "").trim()
+          if (id.isBlank() || fileName.isBlank() || muezzinName.isBlank()) continue
+          val localAudio = getCustomAdhanAudioFile(fileName)
+          if (!localAudio.exists() || localAudio.length() <= 0L) continue
+          add(
+            CustomAdhanEntry(
+              id = id,
+              fileName = fileName,
+              muezzinName = muezzinName,
+              note = obj.optString("note", "").trim().takeIf { it.isNotBlank() },
+              scope = CustomAdhanScope.fromKey(obj.optString("scope")),
+              sizeBytes = obj.optLong("sizeBytes", localAudio.length()).coerceAtLeast(localAudio.length()),
+              addedAtMs = obj.optLong("addedAtMs", 0L),
+            ),
+          )
+        }
+      }.sortedByDescending { it.addedAtMs }
+    }.getOrElse {
+      runCatching { file.delete() }
+      emptyList()
+    }
+  }
+
+  suspend fun loadCustomAdhans(): List<CustomAdhanEntry> = withContext(Dispatchers.IO) {
+    loadCustomAdhansSync()
+  }
+
+  private fun writeCustomAdhansSync(entries: List<CustomAdhanEntry>) {
+    val dir = customAdhanDir()
+    val arr = JSONArray()
+    for (entry in entries) {
+      arr.put(
+        JSONObject().apply {
+          put("id", entry.id)
+          put("fileName", entry.fileName)
+          put("muezzinName", entry.muezzinName)
+          if (!entry.note.isNullOrBlank()) put("note", entry.note)
+          put("scope", entry.scope.name)
+          put("sizeBytes", entry.sizeBytes)
+          put("addedAtMs", entry.addedAtMs)
+        },
+      )
+    }
+    val root = JSONObject().apply {
+      put("version", 1)
+      put("entries", arr)
+    }
+    val indexFile = customAdhanIndexFile()
+    val tmp = File(dir, "custom_adhan_v1.json.tmp")
+    tmp.writeText(root.toString(), Charsets.UTF_8)
+    if (!tmp.renameTo(indexFile)) {
+      indexFile.writeText(root.toString(), Charsets.UTF_8)
+      tmp.delete()
+    }
+  }
+
+  suspend fun saveCustomAdhanFromUri(
+    uri: Uri,
+    muezzinName: String,
+    note: String?,
+    scope: CustomAdhanScope,
+  ): Result<CustomAdhanEntry> = withContext(Dispatchers.IO) {
+    runCatching {
+      val reportedSize = queryUriSize(uri)
+      if (reportedSize != null && reportedSize > MAX_CUSTOM_ADHAN_BYTES) {
+        error("حجم الملف يتجاوز الحد الأقصى (١٥ ميجابايت)")
+      }
+      val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+      val originalName = queryDisplayName(uri) ?: "custom_adhan.mp3"
+      val stream = context.contentResolver.openInputStream(uri)
+        ?: error("تعذر فتح الملف الصوتي المختار")
+      stream.use { input ->
+        saveCustomAdhanFromStream(
+          input = input,
+          originalFileName = originalName,
+          mimeType = mimeType,
+          muezzinName = muezzinName,
+          note = note,
+          scope = scope,
+        ).getOrThrow()
+      }
+    }
+  }
+
+  suspend fun saveCustomAdhanFromStream(
+    input: InputStream,
+    originalFileName: String,
+    mimeType: String?,
+    muezzinName: String,
+    note: String?,
+    scope: CustomAdhanScope,
+  ): Result<CustomAdhanEntry> = withContext(Dispatchers.IO) {
+    runCatching {
+      val trimmedName = muezzinName.trim()
+      require(trimmedName.isNotBlank()) { "يرجى إدخال اسم المؤذن" }
+      if (!mimeType.isNullOrBlank() && !mimeType.startsWith("audio/", ignoreCase = true) &&
+        mimeType != "application/ogg" && mimeType != "application/octet-stream"
+      ) {
+        error("الملف المختار ليس ملفاً صوتياً صالحاً")
+      }
+
+      val now = System.currentTimeMillis()
+      val id = "${CUSTOM_ADHAN_ID_PREFIX}${now}_${(0..9999).random()}"
+      val ext = originalFileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        .takeIf { it in setOf("mp3", "m4a", "aac", "ogg", "oga", "wav", "flac", "opus", "3gp", "amr") }
+        ?: "mp3"
+      val destFileName = "${id}.$ext"
+      val destFile = getCustomAdhanAudioFile(destFileName)
+      val tmpFile = File(customAdhanDir(), "$destFileName.tmp")
+
+      var totalBytes = 0L
+      val headerBuf = ByteArray(16)
+      var headerLen = 0
+      try {
+        FileOutputStream(tmpFile).use { output ->
+          val buf = ByteArray(16 * 1024)
+          while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            if (headerLen < headerBuf.size) {
+              val copyLen = minOf(read, headerBuf.size - headerLen)
+              System.arraycopy(buf, 0, headerBuf, headerLen, copyLen)
+              headerLen += copyLen
+            }
+            totalBytes += read
+            if (totalBytes > MAX_CUSTOM_ADHAN_BYTES) {
+              error("حجم الملف يتجاوز الحد الأقصى (١٥ ميجابايت)")
+            }
+            output.write(buf, 0, read)
+          }
+          output.flush()
+        }
+        if (totalBytes <= 0L) {
+          error("الملف الصوتي فارغ")
+        }
+        if (!hasValidAudioSignature(headerBuf, headerLen, mimeType)) {
+          error("الملف المختار تالف أو ليس ملفاً صوتياً صالحاً")
+        }
+        if (destFile.exists()) destFile.delete()
+        check(tmpFile.renameTo(destFile)) { "تعذر حفظ الملف الصوتي على الجهاز" }
+      } catch (t: Throwable) {
+        tmpFile.delete()
+        destFile.delete()
+        throw t
+      }
+
+      val entry = CustomAdhanEntry(
+        id = id,
+        fileName = destFileName,
+        muezzinName = trimmedName,
+        note = note?.trim()?.takeIf { it.isNotBlank() },
+        scope = scope,
+        sizeBytes = totalBytes,
+        addedAtMs = now,
+      )
+      val current = loadCustomAdhansSync().toMutableList()
+      current.add(0, entry)
+      writeCustomAdhansSync(current)
+      entry
+    }
+  }
+
+  private fun hasValidAudioSignature(header: ByteArray, len: Int, mimeType: String?): Boolean {
+    if (len < 3) return false
+    val b0 = header[0].toInt() and 0xFF
+    val b1 = header[1].toInt() and 0xFF
+    val b2 = header[2].toInt() and 0xFF
+    // Reject obvious non-audio text/HTML/JSON/PDF headers
+    val headText = String(header, 0, minOf(len, 12), Charsets.US_ASCII).trimStart()
+    if (headText.startsWith("<") || headText.startsWith("{") || headText.startsWith("[") || headText.startsWith("%PDF")) {
+      return false
+    }
+    // ID3 tag (MP3)
+    if (b0 == 'I'.code && b1 == 'D'.code && b2 == '3'.code) return true
+    // MPEG audio / ADTS AAC frame sync (0xFF followed by 0xE0..0xFF)
+    if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) return true
+    // OggS / FLAC / RIFF WAV / AMR / MP4 ftyp
+    if (len >= 4) {
+      val b3 = header[3].toInt() and 0xFF
+      if (b0 == 'O'.code && b1 == 'g'.code && b2 == 'g'.code && b3 == 'S'.code) return true
+      if (b0 == 'f'.code && b1 == 'L'.code && b2 == 'a'.code && b3 == 'C'.code) return true
+      if (b0 == 'R'.code && b1 == 'I'.code && b2 == 'F'.code && b3 == 'F'.code) return true
+      if (b0 == '#'.code && b1 == '!'.code && b2 == 'A'.code && b3 == 'M'.code) return true
+    }
+    if (len >= 8 &&
+      header[4] == 'f'.code.toByte() &&
+      header[5] == 't'.code.toByte() &&
+      header[6] == 'y'.code.toByte() &&
+      header[7] == 'p'.code.toByte()
+    ) {
+      return true
+    }
+    return false
+  }
+
+  suspend fun renameCustomAdhan(
+    id: String,
+    newMuezzinName: String,
+    newNote: String? = null,
+    newScope: CustomAdhanScope? = null,
+  ): Result<CustomAdhanEntry> = withContext(Dispatchers.IO) {
+    runCatching {
+      val trimmed = newMuezzinName.trim()
+      require(trimmed.isNotBlank()) { "يرجى إدخال اسم المؤذن" }
+      val current = loadCustomAdhansSync().toMutableList()
+      val idx = current.indexOfFirst { it.id == id }
+      require(idx >= 0) { "تعذر العثور على ملف الأذان" }
+      val existing = current[idx]
+      val updated = existing.copy(
+        muezzinName = trimmed,
+        note = newNote?.trim()?.takeIf { it.isNotBlank() } ?: if (newNote == null) existing.note else null,
+        scope = newScope ?: existing.scope,
+      )
+      current[idx] = updated
+      writeCustomAdhansSync(current)
+      updated
+    }
+  }
+
+  suspend fun deleteCustomAdhan(id: String): Boolean = withContext(Dispatchers.IO) {
+    val current = loadCustomAdhansSync()
+    val target = current.firstOrNull { it.id == id } ?: return@withContext false
+    runCatching { getCustomAdhanAudioFile(target.fileName).delete() }
+    writeCustomAdhansSync(current.filterNot { it.id == id })
+    true
+  }
+
+  fun toAdhanRecordingItem(entry: CustomAdhanEntry): AdhanRecordingItem {
+    val localFile = getCustomAdhanAudioFile(entry.fileName)
+    val fileUri = Uri.fromFile(localFile).toString()
+    val scopeBadge = if (entry.scope == CustomAdhanScope.FAJR_ONLY) "الفجر فقط" else "كل الصلوات"
+    val title = listOfNotNull(
+      "ملف محلي • $scopeBadge",
+      entry.note?.takeIf { it.isNotBlank() },
+    ).joinToString(" • ")
+    return AdhanRecordingItem(
+      id = entry.id,
+      fileName = entry.fileName,
+      arabicTitle = title,
+      recordingNumber = null,
+      isFajr = entry.scope == CustomAdhanScope.FAJR_ONLY,
+      isHq = false,
+      countryAr = "أذاني",
+      placeDetailAr = entry.note,
+      sizeBytes = entry.sizeBytes,
+      primaryUrl = fileUri,
+      fallbackUrl = fileUri,
+    )
+  }
+
+  fun mergeCustomAdhansWithGroups(
+    customEntries: List<CustomAdhanEntry>,
+    kiwifuGroups: List<MuezzinGroup>,
+  ): Pair<List<MuezzinGroup>, List<MuezzinGroup>> {
+    if (customEntries.isEmpty()) return emptyList<MuezzinGroup>() to kiwifuGroups
+
+    val customGroups = customEntries.map { entry ->
+      val rec = toAdhanRecordingItem(entry)
+      MuezzinGroup(
+        id = "$CUSTOM_GROUP_ID_PREFIX${entry.id}",
+        arabicName = entry.muezzinName,
+        englishName = "",
+        countryAr = "أذاني",
+        placeDetailAr = entry.note,
+        hasFajr = rec.isFajr,
+        hasNonFajr = !rec.isFajr,
+        recordings = listOf(rec),
+      )
+    }
+
+    val attachedByGroupId = LinkedHashMap<String, MutableList<AdhanRecordingItem>>()
+    for (entry in customEntries) {
+      val normCustomAr = KiwifuAdhanParser.normalizeArabicMuezzinName(entry.muezzinName)
+      val normCustomEn = KiwifuAdhanParser.normalizeEnglishMuezzinName(entry.muezzinName)
+      val matchGroup = kiwifuGroups.firstOrNull { grp ->
+        val grpAr = KiwifuAdhanParser.normalizeArabicMuezzinName(grp.arabicName)
+        val grpEn = KiwifuAdhanParser.normalizeEnglishMuezzinName(grp.englishName)
+        (normCustomAr.isNotBlank() && grpAr.isNotBlank() && grpAr == normCustomAr) ||
+          (normCustomEn.isNotBlank() && grpEn.isNotBlank() && grpEn == normCustomEn)
+      }
+      if (matchGroup != null) {
+        attachedByGroupId.getOrPut(matchGroup.id) { mutableListOf() }.add(toAdhanRecordingItem(entry))
+      }
+    }
+
+    val mergedKiwifu = if (attachedByGroupId.isEmpty()) {
+      kiwifuGroups
+    } else {
+      kiwifuGroups.map { grp ->
+        val extra = attachedByGroupId[grp.id]
+        if (extra.isNullOrEmpty()) grp
+        else {
+          val combined = extra + grp.recordings
+          grp.copy(
+            hasFajr = combined.any { it.isFajr },
+            hasNonFajr = combined.any { !it.isFajr },
+            recordings = combined,
+          )
+        }
+      }
+    }
+
+    return customGroups to mergedKiwifu
+  }
+
   fun getLocalMuezzinAudioFile(muezzinId: String): File {
+    if (muezzinId.startsWith(CUSTOM_ADHAN_ID_PREFIX)) {
+      val customMatch = loadCustomAdhansSync().firstOrNull { it.id == muezzinId }
+      if (customMatch != null) {
+        return getCustomAdhanAudioFile(customMatch.fileName)
+      }
+    }
     val safeId = muezzinId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
     return File(muezzinsDir(), "$safeId.mp3")
   }
 
   fun isMuezzinDownloaded(muezzinId: String): Boolean {
     val file = getLocalMuezzinAudioFile(muezzinId)
-    return file.exists() && file.length() > 4096L
+    return if (muezzinId.startsWith(CUSTOM_ADHAN_ID_PREFIX)) {
+      file.exists() && file.length() > 0L
+    } else {
+      file.exists() && file.length() > 4096L
+    }
   }
 
   suspend fun downloadRecording(
@@ -1102,8 +1471,21 @@ class AdhanSoundRepository(private val context: Context) {
     }
     if (config.mode == PrayerAlarmMode.CUSTOM_URI && !config.customUri.isNullOrBlank()) {
       val parsed = runCatching { Uri.parse(config.customUri) }.getOrNull()
-      if (parsed != null && isUriReadable(parsed)) {
-        return parsed
+      if (parsed != null) {
+        if (parsed.scheme == "file") {
+          val file = parsed.path?.let { File(it) }
+          if (file != null && file.exists() && file.length() > 0L) {
+            return parsed
+          }
+        } else if (isUriReadable(parsed)) {
+          return parsed
+        }
+      }
+      if (!config.recordingFileName.isNullOrBlank()) {
+        val localCustom = getCustomAdhanAudioFile(config.recordingFileName)
+        if (localCustom.exists() && localCustom.length() > 0L) {
+          return Uri.fromFile(localCustom)
+        }
       }
     }
     return resolveSystemDefaultAlarmUri()
@@ -1163,6 +1545,16 @@ class AdhanSoundRepository(private val context: Context) {
           url = "https://github.com/Kiwifu/adhan-mp3",
           license = "Free for Islamic apps and personal use",
           usage = muezzinSummary,
+        ),
+      )
+      add(
+        CreditSourceInfo(
+          id = "user_custom_adhan_files",
+          title = "أذان من ملفات المستخدم",
+          organization = "ملفات صوتية محلية يضيفها المستخدم من جهازه",
+          url = "",
+          license = "استخدام شخصي على الجهاز",
+          usage = "تُحفظ ملفات الأذان المضافة يدوياً في تخزين التطبيق الخاص ضمن قسم «أذاني» وتعمل دون اتصال بالإنترنت.",
         ),
       )
     }

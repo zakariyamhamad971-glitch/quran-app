@@ -2,14 +2,18 @@ package com.example.data.prefs
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.StartupStabilityManager
 import com.example.data.prayer.AdhanSettingsState
 import com.example.data.prayer.AsrMadhab
 import com.example.data.prayer.CachedPrayerSchedule
@@ -24,12 +28,16 @@ import com.example.data.prayer.PrayerType
 import com.example.data.prayer.SavedPrayerLocation
 import com.example.data.quran.MushafEdition
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.dataStore by preferencesDataStore(name = "qabasat_reader_prefs")
+private val Context.dataStore by preferencesDataStore(
+  name = "qabasat_reader_prefs",
+  corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 enum class BackgroundTheme {
   WHITE,
@@ -77,6 +85,7 @@ data class PersistedReaderState(
   val checkedTafsirEditionIds: Set<String> = emptySet(),
   val reciterPreferredMoshafIds: Map<Int, Int> = emptyMap(),
   val tafsirFontSizeSp: Float = 18f,
+  val hasPromptedNotificationPermission: Boolean = false,
 )
 
 @Immutable
@@ -131,6 +140,7 @@ class ReaderPreferences(private val context: Context) {
     val MUEZZIN_NOTES_JSON = stringPreferencesKey("muezzin_notes_json")
     val MUEZZIN_404_COUNTS_JSON = stringPreferencesKey("muezzin_404_counts_json")
     val TAFSIR_FONT_SIZE_SP = floatPreferencesKey("tafsir_font_size_sp")
+    val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("has_prompted_notification_permission")
   }
 
   data class PersistedPrayerPreferences(
@@ -143,10 +153,28 @@ class ReaderPreferences(private val context: Context) {
     val muezzin404Counts: Map<String, Int> = emptyMap(),
   )
 
-  val prayerStateFlow: Flow<PersistedPrayerPreferences> = context.dataStore.data.map { prefs ->
-    val location = decodePrayerLocation(prefs[Keys.PRAYER_LOCATION_JSON])
-    val userSelectedMethod = prefs[Keys.PRAYER_METHOD_USER_SELECTED] ?: false
-    val savedMethod = prefs[Keys.PRAYER_CALCULATION_METHOD]?.let { name ->
+  private inline fun <reified T> Preferences.safeGet(key: Preferences.Key<T>): T? =
+    runCatching { this[key] }.getOrNull()
+
+  suspend fun clearDerivedPreferencesIfRequested(ctx: Context = context) {
+    if (!StartupStabilityManager.consumePendingDerivedPrefsClear(ctx)) return
+    runCatching {
+      context.dataStore.edit { prefs ->
+        prefs.remove(Keys.GLOBAL_FONT_SIZES)
+        prefs.remove(Keys.LAYOUT_CACHE_VERSION)
+        prefs.remove(Keys.RECENT_PAGES)
+        prefs.remove(Keys.PRAYER_SCHEDULE_CACHE_JSON)
+        prefs.remove(Keys.MUEZZIN_404_COUNTS_JSON)
+      }
+    }
+  }
+
+  val prayerStateFlow: Flow<PersistedPrayerPreferences> = context.dataStore.data
+    .catch { emit(emptyPreferences()) }
+    .map { prefs ->
+    val location = decodePrayerLocation(prefs.safeGet(Keys.PRAYER_LOCATION_JSON))
+    val userSelectedMethod = prefs.safeGet(Keys.PRAYER_METHOD_USER_SELECTED) ?: false
+    val savedMethod = prefs.safeGet(Keys.PRAYER_CALCULATION_METHOD)?.let { name ->
       runCatching { PrayerCalculationMethod.valueOf(name) }.getOrNull()
     }
     val effectiveMethod = savedMethod ?: if (location?.countryCode.equals("EG", ignoreCase = true)) {
@@ -154,24 +182,24 @@ class ReaderPreferences(private val context: Context) {
     } else {
       PrayerCalculationMethod.MUSLIM_WORLD_LEAGUE
     }
-    val madhab = prefs[Keys.PRAYER_ASR_MADHAB]?.let { name ->
+    val madhab = prefs.safeGet(Keys.PRAYER_ASR_MADHAB)?.let { name ->
       runCatching { AsrMadhab.valueOf(name) }.getOrNull()
     } ?: AsrMadhab.SHAFI
-    val highLat = prefs[Keys.PRAYER_HIGH_LAT_RULE]?.let { name ->
+    val highLat = prefs.safeGet(Keys.PRAYER_HIGH_LAT_RULE)?.let { name ->
       runCatching { PrayerHighLatitudeRule.valueOf(name) }.getOrNull()
     } ?: PrayerHighLatitudeRule.MIDDLE_OF_THE_NIGHT
-    val adjustments = decodePrayerAdjustments(prefs[Keys.PRAYER_ADJUSTMENTS_JSON])
+    val adjustments = decodePrayerAdjustments(prefs.safeGet(Keys.PRAYER_ADJUSTMENTS_JSON))
     val adhanSettings = AdhanSettingsState(
-      alarmsEnabled = prefs[Keys.ADHAN_ALARMS_ENABLED] ?: true,
-      persistentCountdownEnabled = prefs[Keys.ADHAN_PERSISTENT_COUNTDOWN_ENABLED] ?: true,
-      preAdhanMinutes = (prefs[Keys.ADHAN_PRE_ALERT_MINUTES] ?: 0).coerceIn(0, 60),
-      adhanVolumePercent = (prefs[Keys.ADHAN_VOLUME_PERCENT] ?: 100).coerceIn(10, 100),
-      vibrateOnAdhan = prefs[Keys.ADHAN_VIBRATE_ENABLED] ?: true,
-      shortAlertOnly = prefs[Keys.ADHAN_SHORT_ALERT_ONLY] ?: false,
-      backgroundImagePath = prefs[Keys.ADHAN_BACKGROUND_PATH]?.takeIf { it.isNotBlank() },
-      backgroundLabel = prefs[Keys.ADHAN_BACKGROUND_LABEL]?.takeIf { it.isNotBlank() },
-      perPrayerConfig = AdhanSettingsState.decodeConfigsJson(prefs[Keys.ADHAN_PER_PRAYER_CONFIG_JSON]),
-      iqamaConfigs = AdhanSettingsState.decodeIqamaConfigsJson(prefs[Keys.ADHAN_IQAMA_CONFIG_JSON]),
+      alarmsEnabled = prefs.safeGet(Keys.ADHAN_ALARMS_ENABLED) ?: true,
+      persistentCountdownEnabled = prefs.safeGet(Keys.ADHAN_PERSISTENT_COUNTDOWN_ENABLED) ?: true,
+      preAdhanMinutes = (prefs.safeGet(Keys.ADHAN_PRE_ALERT_MINUTES) ?: 0).coerceIn(0, 60),
+      adhanVolumePercent = (prefs.safeGet(Keys.ADHAN_VOLUME_PERCENT) ?: 100).coerceIn(10, 100),
+      vibrateOnAdhan = prefs.safeGet(Keys.ADHAN_VIBRATE_ENABLED) ?: true,
+      shortAlertOnly = prefs.safeGet(Keys.ADHAN_SHORT_ALERT_ONLY) ?: false,
+      backgroundImagePath = prefs.safeGet(Keys.ADHAN_BACKGROUND_PATH)?.takeIf { it.isNotBlank() },
+      backgroundLabel = prefs.safeGet(Keys.ADHAN_BACKGROUND_LABEL)?.takeIf { it.isNotBlank() },
+      perPrayerConfig = AdhanSettingsState.decodeConfigsJson(prefs.safeGet(Keys.ADHAN_PER_PRAYER_CONFIG_JSON)),
+      iqamaConfigs = AdhanSettingsState.decodeIqamaConfigsJson(prefs.safeGet(Keys.ADHAN_IQAMA_CONFIG_JSON)),
     )
 
     PersistedPrayerPreferences(
@@ -184,65 +212,68 @@ class ReaderPreferences(private val context: Context) {
         adjustments = adjustments,
       ),
       adhanSettings = adhanSettings,
-      cachedSchedule = decodeCachedPrayerSchedule(prefs[Keys.PRAYER_SCHEDULE_CACHE_JSON]),
-      checkedDateKey = prefs[Keys.PRAYER_CHECKED_DATE_KEY].orEmpty(),
-      checkedPrayerKeys = prefs[Keys.PRAYER_CHECKED_KEYS].orEmpty(),
-      muezzinNotes = decodeStringMap(prefs[Keys.MUEZZIN_NOTES_JSON]),
-      muezzin404Counts = decodeIntMap(prefs[Keys.MUEZZIN_404_COUNTS_JSON]),
+      cachedSchedule = decodeCachedPrayerSchedule(prefs.safeGet(Keys.PRAYER_SCHEDULE_CACHE_JSON)),
+      checkedDateKey = prefs.safeGet(Keys.PRAYER_CHECKED_DATE_KEY).orEmpty(),
+      checkedPrayerKeys = prefs.safeGet(Keys.PRAYER_CHECKED_KEYS).orEmpty(),
+      muezzinNotes = decodeStringMap(prefs.safeGet(Keys.MUEZZIN_NOTES_JSON)),
+      muezzin404Counts = decodeIntMap(prefs.safeGet(Keys.MUEZZIN_404_COUNTS_JSON)),
     )
   }
 
-  val stateFlow: Flow<PersistedReaderState> = context.dataStore.data.map { prefs ->
-    val editionName = prefs[Keys.MUSHAF_EDITION] ?: MushafEdition.MADINAH_1421.name
+  val stateFlow: Flow<PersistedReaderState> = context.dataStore.data
+    .catch { emit(emptyPreferences()) }
+    .map { prefs ->
+    val editionName = prefs.safeGet(Keys.MUSHAF_EDITION) ?: MushafEdition.MADINAH_1421.name
     val edition = runCatching { MushafEdition.valueOf(editionName) }
       .getOrDefault(MushafEdition.MADINAH_1421)
 
-    val isDark = prefs[Keys.DARK_MODE] ?: false
-    val bgName = prefs[Keys.BACKGROUND_THEME] ?: if (isDark) BackgroundTheme.BLACK.name else BackgroundTheme.WHITE.name
+    val isDark = prefs.safeGet(Keys.DARK_MODE) ?: false
+    val bgName = prefs.safeGet(Keys.BACKGROUND_THEME) ?: if (isDark) BackgroundTheme.BLACK.name else BackgroundTheme.WHITE.name
     val bgTheme = runCatching { BackgroundTheme.valueOf(bgName) }
       .getOrDefault(if (isDark) BackgroundTheme.BLACK else BackgroundTheme.WHITE)
 
-    val pageModeName = prefs[Keys.PAGE_VIEW_MODE] ?: PageViewMode.AUTO.name
+    val pageModeName = prefs.safeGet(Keys.PAGE_VIEW_MODE) ?: PageViewMode.AUTO.name
     val pageViewMode = runCatching { PageViewMode.valueOf(pageModeName) }
       .getOrDefault(PageViewMode.AUTO)
 
-    val bookmarks = prefs[Keys.BOOKMARKS]
+    val bookmarks = prefs.safeGet(Keys.BOOKMARKS)
       .orEmpty()
       .mapNotNull { it.toIntOrNull() }
       .filter { it in 1..604 }
       .sorted()
 
-    val ayahBookmarks = decodeAyahBookmarks(prefs[Keys.AYAH_BOOKMARKS].orEmpty())
+    val ayahBookmarks = decodeAyahBookmarks(prefs.safeGet(Keys.AYAH_BOOKMARKS).orEmpty())
 
-    val downloadedIds = prefs[Keys.DOWNLOADED_MUSHAF_IDS] ?: emptySet()
-    val activeId = prefs[Keys.ACTIVE_MUSHAF_ID] ?: (downloadedIds.firstOrNull() ?: "madinah_1421")
-    val pdfId = prefs[Keys.ACTIVE_PDF_MUSHAF_ID]?.takeIf { it.isNotBlank() }
-    val isPdf = (prefs[Keys.ACTIVE_MUSHAF_IS_PDF] ?: false) && pdfId != null
+    val downloadedIds = prefs.safeGet(Keys.DOWNLOADED_MUSHAF_IDS) ?: emptySet()
+    val activeId = prefs.safeGet(Keys.ACTIVE_MUSHAF_ID) ?: (downloadedIds.firstOrNull() ?: "madinah_1421")
+    val pdfId = prefs.safeGet(Keys.ACTIVE_PDF_MUSHAF_ID)?.takeIf { it.isNotBlank() }
+    val isPdf = (prefs.safeGet(Keys.ACTIVE_MUSHAF_IS_PDF) ?: false) && pdfId != null
 
     PersistedReaderState(
-      lastPage = (prefs[Keys.LAST_PAGE] ?: 1).coerceIn(1, 604),
+      lastPage = (prefs.safeGet(Keys.LAST_PAGE) ?: 1).coerceIn(1, 604),
       bookmarks = bookmarks,
       ayahBookmarks = ayahBookmarks,
       mushafEdition = edition,
       isDarkMode = isDark,
       backgroundTheme = bgTheme,
       pageViewMode = pageViewMode,
-      selectedReciterKey = prefs[Keys.SELECTED_RECITER_KEY],
-      lastSurahId = (prefs[Keys.LAST_SURAH_ID] ?: 1).coerceIn(1, 114),
-      lastPositionMs = (prefs[Keys.LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L),
-      playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.75f, 1.25f),
+      selectedReciterKey = prefs.safeGet(Keys.SELECTED_RECITER_KEY),
+      lastSurahId = (prefs.safeGet(Keys.LAST_SURAH_ID) ?: 1).coerceIn(1, 114),
+      lastPositionMs = (prefs.safeGet(Keys.LAST_POSITION_MS) ?: 0L).coerceAtLeast(0L),
+      playbackSpeed = (prefs.safeGet(Keys.PLAYBACK_SPEED) ?: 1.0f).coerceIn(0.75f, 1.25f),
       downloadedMushafIds = downloadedIds,
       activeMushafId = activeId,
-      layoutCacheVersion = prefs[Keys.LAYOUT_CACHE_VERSION] ?: 1,
-      betaChannelEnabled = prefs[Keys.BETA_CHANNEL_ENABLED] ?: false,
-      betaChannelUnlocked = (prefs[Keys.BETA_CHANNEL_UNLOCKED] ?: false) || (prefs[Keys.BETA_CHANNEL_ENABLED] ?: false),
+      layoutCacheVersion = prefs.safeGet(Keys.LAYOUT_CACHE_VERSION) ?: 1,
+      betaChannelEnabled = prefs.safeGet(Keys.BETA_CHANNEL_ENABLED) ?: false,
+      betaChannelUnlocked = (prefs.safeGet(Keys.BETA_CHANNEL_UNLOCKED) ?: false) || (prefs.safeGet(Keys.BETA_CHANNEL_ENABLED) ?: false),
       activePdfMushafId = pdfId,
       activeMushafIsPdf = isPdf,
-      globalFontSizes = decodeGlobalFontSizes(prefs[Keys.GLOBAL_FONT_SIZES]),
-      checkedTafsirEditionIds = prefs[Keys.CHECKED_TAFSIR_EDITION_IDS].orEmpty(),
-      reciterPreferredMoshafIds = decodeReciterPreferredMoshafs(prefs[Keys.RECITER_PREFERRED_MOSHAF_JSON]),
-      recentPages = decodeRecentPages(prefs[Keys.RECENT_PAGES]),
-      tafsirFontSizeSp = (prefs[Keys.TAFSIR_FONT_SIZE_SP] ?: 18f).coerceIn(18f, 32f),
+      globalFontSizes = decodeGlobalFontSizes(prefs.safeGet(Keys.GLOBAL_FONT_SIZES)),
+      checkedTafsirEditionIds = prefs.safeGet(Keys.CHECKED_TAFSIR_EDITION_IDS).orEmpty(),
+      reciterPreferredMoshafIds = decodeReciterPreferredMoshafs(prefs.safeGet(Keys.RECITER_PREFERRED_MOSHAF_JSON)),
+      recentPages = decodeRecentPages(prefs.safeGet(Keys.RECENT_PAGES)),
+      tafsirFontSizeSp = (prefs.safeGet(Keys.TAFSIR_FONT_SIZE_SP) ?: 18f).coerceIn(18f, 32f),
+      hasPromptedNotificationPermission = prefs.safeGet(Keys.NOTIFICATION_PERMISSION_PROMPTED) ?: false,
     )
   }
 
@@ -372,6 +403,14 @@ class ReaderPreferences(private val context: Context) {
       prefs[Keys.DOWNLOADED_MUSHAF_IDS] = current
       if (prefs[Keys.ACTIVE_MUSHAF_ID].isNullOrBlank()) {
         prefs[Keys.ACTIVE_MUSHAF_ID] = id
+      }
+    }
+  }
+
+  suspend fun markNotificationPermissionPrompted() {
+    runCatching {
+      context.dataStore.edit { prefs ->
+        prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] = true
       }
     }
   }

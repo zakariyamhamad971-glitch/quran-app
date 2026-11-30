@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -39,11 +41,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -59,6 +64,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -111,6 +117,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.prayer.AdhanRecordingItem
 import com.example.data.prayer.AdhanSoundRepository
+import com.example.data.prayer.CustomAdhanEntry
+import com.example.data.prayer.CustomAdhanScope
 import com.example.data.prayer.KiwifuAdhanParser
 import com.example.data.prayer.MuezzinGroup
 import com.example.data.prayer.PrayerAlarmConfig
@@ -150,7 +158,8 @@ fun MuadhinPickerSheet(
   val scope = rememberCoroutineScope()
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
 
-  var groups by remember { mutableStateOf<List<MuezzinGroup>>(emptyList()) }
+  var rawKiwifuGroups by remember { mutableStateOf<List<MuezzinGroup>>(emptyList()) }
+  var customEntries by remember { mutableStateOf<List<CustomAdhanEntry>>(emptyList()) }
   var countries by remember { mutableStateOf<List<String>>(emptyList()) }
   var isLoadingCatalog by remember { mutableStateOf(true) }
   var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -173,6 +182,47 @@ fun MuadhinPickerSheet(
   // Personal note editor dialog state
   var noteEditingRecording by remember { mutableStateOf<AdhanRecordingItem?>(null) }
   var noteEditingText by remember { mutableStateOf("") }
+
+  // Custom device adhan picker & edit dialogs ("أذاني")
+  var pendingPickedAudioUri by remember { mutableStateOf<Uri?>(null) }
+  var showAddCustomDialog by remember { mutableStateOf(false) }
+  var addMuezzinName by remember { mutableStateOf("") }
+  var addNoteText by remember { mutableStateOf("") }
+  var addScope by remember {
+    mutableStateOf(
+      if (prayerType == PrayerType.FAJR) CustomAdhanScope.FAJR_ONLY else CustomAdhanScope.ALL_PRAYERS,
+    )
+  }
+  var addDialogError by remember { mutableStateOf<String?>(null) }
+  var isSavingCustomAdhan by remember { mutableStateOf(false) }
+
+  var renamingCustomEntry by remember { mutableStateOf<CustomAdhanEntry?>(null) }
+  var renameMuezzinText by remember { mutableStateOf("") }
+  var renameNoteText by remember { mutableStateOf("") }
+  var renameScope by remember { mutableStateOf(CustomAdhanScope.ALL_PRAYERS) }
+  var renameDialogError by remember { mutableStateOf<String?>(null) }
+  var deletingCustomEntry by remember { mutableStateOf<CustomAdhanEntry?>(null) }
+
+  val pickCustomAudioLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { pickedUri: Uri? ->
+    if (pickedUri != null) {
+      pendingPickedAudioUri = pickedUri
+      addMuezzinName = soundRepository.persistReadPermissionAndResolveName(pickedUri)
+        ?.substringBeforeLast('.')
+        ?.replace('_', ' ')
+        ?.trim()
+        .orEmpty()
+      addNoteText = ""
+      addScope = if (applyTargetPrayer == PrayerType.FAJR) {
+        CustomAdhanScope.FAJR_ONLY
+      } else {
+        CustomAdhanScope.ALL_PRAYERS
+      }
+      addDialogError = null
+      showAddCustomDialog = true
+    }
+  }
 
   // Media3 ExoPlayer full-adhan preview state
   var activeRecording by remember { mutableStateOf<AdhanRecordingItem?>(null) }
@@ -344,7 +394,15 @@ fun MuadhinPickerSheet(
     isBufferingPreview = true
 
     val localFile = soundRepository.getLocalMuezzinAudioFile(recording.id)
-    if (localFile.exists() && localFile.length() > 4096L) {
+    val isCustom = recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)
+    if (isCustom) {
+      pendingFallbackUrls = emptyList()
+      if (localFile.exists() && localFile.length() > 0L) {
+        playMediaUri(Uri.fromFile(localFile))
+      } else {
+        playMediaUri(Uri.parse(recording.primaryUrl))
+      }
+    } else if (localFile.exists() && localFile.length() > 4096L) {
       pendingFallbackUrls = listOf(recording.primaryUrl, recording.fallbackUrl).distinct()
       playMediaUri(Uri.fromFile(localFile))
     } else {
@@ -361,22 +419,29 @@ fun MuadhinPickerSheet(
     seekSliderMs = clamped.toFloat()
   }
 
+  fun syncDownloadedStatusFor(allGroups: List<MuezzinGroup>) {
+    scope.launch(Dispatchers.IO) {
+      allGroups.forEach { grp ->
+        grp.recordings.forEach { rec ->
+          downloadedMap[rec.id] = soundRepository.isMuezzinDownloaded(rec.id)
+        }
+      }
+    }
+  }
+
   fun loadCatalog(forceRefresh: Boolean = false) {
     isLoadingCatalog = true
     statusMessage = null
     scope.launch {
+      val loadedCustom = soundRepository.loadCustomAdhans()
+      customEntries = loadedCustom
       val snapshot = soundRepository.loadMuezzinGroups(forceRefresh = forceRefresh)
-      groups = snapshot.groups
+      rawKiwifuGroups = snapshot.groups
       countries = snapshot.countries
       statusMessage = snapshot.loadError
       isLoadingCatalog = false
-      withContext(Dispatchers.IO) {
-        snapshot.groups.forEach { grp ->
-          grp.recordings.forEach { rec ->
-            downloadedMap[rec.id] = soundRepository.isMuezzinDownloaded(rec.id)
-          }
-        }
-      }
+      val (cGroups, mGroups) = soundRepository.mergeCustomAdhansWithGroups(loadedCustom, snapshot.groups)
+      syncDownloadedStatusFor(cGroups + mGroups)
     }
   }
 
@@ -385,6 +450,7 @@ fun MuadhinPickerSheet(
   }
 
   fun triggerDownload(recording: AdhanRecordingItem) {
+    if (recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) return
     if (downloadProgressMap.containsKey(recording.id)) return
     statusMessage = null
     downloadProgressMap[recording.id] = 0f
@@ -409,6 +475,10 @@ fun MuadhinPickerSheet(
 
   fun triggerDelete(recording: AdhanRecordingItem) {
     statusMessage = null
+    if (recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) {
+      deletingCustomEntry = customEntries.firstOrNull { it.id == recording.id }
+      return
+    }
     if (activeRecording?.id == recording.id) {
       stopPreview()
     }
@@ -422,6 +492,25 @@ fun MuadhinPickerSheet(
     selectingRecordingId = recording.id
     scope.launch {
       val target = applyTargetPrayer
+      val isCustom = recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)
+      if (isCustom) {
+        if (!soundRepository.isMuezzinDownloaded(recording.id)) {
+          selectingRecordingId = null
+          statusMessage = "تعذر العثور على ملف الأذان المحلي (${recording.fileName})"
+          return@launch
+        }
+        selectingRecordingId = null
+        if (target == null && recording.isFajr) {
+          onSelectForPrayer(PrayerType.FAJR, group, recording)
+        } else if (target == null) {
+          onSelectForAllPrayers(group, recording)
+        } else {
+          onSelectForPrayer(target, group, recording)
+        }
+        onDismiss()
+        return@launch
+      }
+
       if (!soundRepository.isMuezzinDownloaded(recording.id)) {
         downloadProgressMap[recording.id] = 0f
         val res = soundRepository.downloadRecording(recording) { written, total ->
@@ -469,11 +558,19 @@ fun MuadhinPickerSheet(
 
   val downloadedStateSnapshot = downloadedMap.toMap()
 
+  val mergedCatalog = remember(customEntries, rawKiwifuGroups) {
+    soundRepository.mergeCustomAdhansWithGroups(customEntries, rawKiwifuGroups)
+  }
+  val customGroups = mergedCatalog.first
+  val groups = mergedCatalog.second
+
   // Filter recordings that had 2+ confirmed 404 failures unless already downloaded locally
   val sanitizedGroups = remember(groups, recording404Counts, downloadedStateSnapshot) {
     groups.mapNotNull { grp ->
       val visibleRecs = grp.recordings.filter { rec ->
-        downloadedStateSnapshot[rec.id] == true || (recording404Counts[rec.id] ?: 0) < 2
+        rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX) ||
+          downloadedStateSnapshot[rec.id] == true ||
+          (recording404Counts[rec.id] ?: 0) < 2
       }
       if (visibleRecs.isEmpty()) {
         null
@@ -486,6 +583,14 @@ fun MuadhinPickerSheet(
           recordings = visibleRecs,
         )
       }
+    }
+  }
+
+  val filteredCustomGroups = remember(customGroups, searchQuery, selectedCountry) {
+    if (selectedCountry != null && selectedCountry != "أذاني") {
+      emptyList()
+    } else {
+      KiwifuAdhanParser.searchAndRankGroups(customGroups, searchQuery)
     }
   }
 
@@ -502,6 +607,10 @@ fun MuadhinPickerSheet(
       matchesCountry && matchesDl
     }
     KiwifuAdhanParser.searchAndRankGroups(preFiltered, searchQuery)
+  }
+
+  val allInspectableGroups = remember(customGroups, sanitizedGroups) {
+    customGroups + sanitizedGroups
   }
 
   val activeConfigIds = remember(currentConfig, selectedMuezzinIds) {
@@ -654,12 +763,15 @@ fun MuadhinPickerSheet(
           }
 
           if (isTwoPane) {
-            val inspectedGroup = remember(filteredGroups, inspectedGroupId, activeConfigIds) {
-              filteredGroups.firstOrNull { it.id == inspectedGroupId }
-                ?: filteredGroups.firstOrNull { grp ->
+            val combinedVisibleGroups = remember(filteredCustomGroups, filteredGroups) {
+              filteredCustomGroups + filteredGroups
+            }
+            val inspectedGroup = remember(combinedVisibleGroups, inspectedGroupId, activeConfigIds) {
+              combinedVisibleGroups.firstOrNull { it.id == inspectedGroupId }
+                ?: combinedVisibleGroups.firstOrNull { grp ->
                   activeConfigIds.contains(grp.id) || grp.recordings.any { activeConfigIds.contains(it.id) }
                 }
-                ?: filteredGroups.firstOrNull()
+                ?: combinedVisibleGroups.firstOrNull()
             }
 
             Row(
@@ -668,7 +780,7 @@ fun MuadhinPickerSheet(
                 .weight(1f),
               horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-              // Master pane (Search + Filters + Muezzin list)
+              // Master pane (Search + Filters + "أذاني" + Muezzin list)
               Column(
                 modifier = Modifier
                   .weight(0.46f)
@@ -696,10 +808,10 @@ fun MuadhinPickerSheet(
                 Spacer(Modifier.height(8.dp))
 
                 MuezzinListEmptyOrContent(
-                  isLoadingCatalog = isLoadingCatalog,
-                  hasAnyGroups = sanitizedGroups.isNotEmpty(),
+                  isLoadingCatalog = isLoadingCatalog && filteredCustomGroups.isEmpty(),
+                  hasAnyGroups = sanitizedGroups.isNotEmpty() || customGroups.isNotEmpty(),
                   onlyDownloaded = onlyDownloaded,
-                  filteredGroups = filteredGroups,
+                  filteredGroups = combinedVisibleGroups,
                   onRetry = { loadCatalog(forceRefresh = true) },
                   modifier = Modifier.weight(1f),
                 ) {
@@ -708,7 +820,13 @@ fun MuadhinPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                   ) {
-                    items(filteredGroups, key = { it.id }) { group ->
+                    item(key = "custom_adhans_header") {
+                      MyCustomAdhansSectionHeader(
+                        count = customEntries.size,
+                        onAddCustomAdhan = { pickCustomAudioLauncher.launch(arrayOf("audio/*")) },
+                      )
+                    }
+                    items(filteredCustomGroups, key = { it.id }) { group ->
                       val isGroupSelected = activeConfigIds.contains(group.id) ||
                         group.recordings.any { activeConfigIds.contains(it.id) }
                       val isInspected = inspectedGroup?.id == group.id
@@ -718,6 +836,19 @@ fun MuadhinPickerSheet(
                         isInspected = isInspected,
                         onClick = { inspectedGroupId = group.id },
                       )
+                    }
+                    if (filteredGroups.isNotEmpty()) {
+                      items(filteredGroups, key = { it.id }) { group ->
+                        val isGroupSelected = activeConfigIds.contains(group.id) ||
+                          group.recordings.any { activeConfigIds.contains(it.id) }
+                        val isInspected = inspectedGroup?.id == group.id
+                        MuezzinGroupSummaryRow(
+                          group = group,
+                          isSelected = isGroupSelected,
+                          isInspected = isInspected,
+                          onClick = { inspectedGroupId = group.id },
+                        )
+                      }
                     }
                   }
                 }
@@ -753,7 +884,7 @@ fun MuadhinPickerSheet(
                       },
                       onSeekDelta = { delta -> seekPreviewTo(previewPositionMs + delta) },
                       onTogglePlayPause = {
-                        sanitizedGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
+                        allInspectableGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
                           togglePlayRecording(grp, currentRec)
                         }
                       },
@@ -843,13 +974,33 @@ fun MuadhinPickerSheet(
                         isSelected = activeConfigIds.contains(rec.id),
                         has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
                         personalNote = muezzinNotes[rec.id],
+                        isCustomUserEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX),
                         onPlay = { togglePlayRecording(inspectedGroup, rec) },
                         onDownload = { triggerDownload(rec) },
                         onDelete = { triggerDelete(rec) },
+                        onRenameCustom = {
+                          customEntries.firstOrNull { it.id == rec.id }?.let { entry ->
+                            renamingCustomEntry = entry
+                            renameMuezzinText = entry.muezzinName
+                            renameNoteText = entry.note.orEmpty()
+                            renameScope = entry.scope
+                            renameDialogError = null
+                          }
+                        },
                         onSelect = { handleSelectRecording(inspectedGroup, rec) },
                         onLongClickNote = {
-                          noteEditingRecording = rec
-                          noteEditingText = muezzinNotes[rec.id].orEmpty()
+                          if (rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) {
+                            customEntries.firstOrNull { it.id == rec.id }?.let { entry ->
+                              renamingCustomEntry = entry
+                              renameMuezzinText = entry.muezzinName
+                              renameNoteText = entry.note.orEmpty()
+                              renameScope = entry.scope
+                              renameDialogError = null
+                            }
+                          } else {
+                            noteEditingRecording = rec
+                            noteEditingText = muezzinNotes[rec.id].orEmpty()
+                          }
                         },
                       )
                     }
@@ -909,7 +1060,7 @@ fun MuadhinPickerSheet(
                       },
                       onSeekDelta = { delta -> seekPreviewTo(previewPositionMs + delta) },
                       onTogglePlayPause = {
-                        sanitizedGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
+                        allInspectableGroups.firstOrNull { g -> g.recordings.any { it.id == currentRec.id } }?.let { grp ->
                           togglePlayRecording(grp, currentRec)
                         }
                       },
@@ -921,19 +1072,96 @@ fun MuadhinPickerSheet(
 
               Spacer(Modifier.height(8.dp))
 
-              MuezzinListEmptyOrContent(
-                isLoadingCatalog = isLoadingCatalog,
-                hasAnyGroups = sanitizedGroups.isNotEmpty(),
-                onlyDownloaded = onlyDownloaded,
-                filteredGroups = filteredGroups,
-                onRetry = { loadCatalog(forceRefresh = true) },
-                modifier = Modifier.weight(1f),
+              LazyColumn(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 20.dp),
               ) {
-                LazyColumn(
-                  modifier = Modifier.fillMaxSize(),
-                  verticalArrangement = Arrangement.spacedBy(8.dp),
-                  contentPadding = PaddingValues(bottom = 20.dp),
-                ) {
+                item(key = "custom_adhans_header") {
+                  MyCustomAdhansSectionHeader(
+                    count = customEntries.size,
+                    onAddCustomAdhan = { pickCustomAudioLauncher.launch(arrayOf("audio/*")) },
+                  )
+                }
+
+                items(filteredCustomGroups, key = { it.id }) { customGroup ->
+                  val rec = customGroup.recordings.first()
+                  val isPlayingThis = activeRecording?.id == rec.id
+                  val isDownloaded = downloadedStateSnapshot[rec.id] == true
+                  CustomAdhanGroupCard(
+                    group = customGroup,
+                    recording = rec,
+                    isPlayingThis = isPlayingThis,
+                    isBuffering = isPlayingThis && isBufferingPreview,
+                    isActivelyPlaying = isPlayingThis && isPlayingPreview,
+                    isSelected = activeConfigIds.contains(rec.id) || activeConfigIds.contains(customGroup.id),
+                    isSelecting = selectingRecordingId == rec.id,
+                    isDownloaded = isDownloaded,
+                    onPlay = { togglePlayRecording(customGroup, rec) },
+                    onSelect = { handleSelectRecording(customGroup, rec) },
+                    onRename = {
+                      customEntries.firstOrNull { it.id == rec.id }?.let { entry ->
+                        renamingCustomEntry = entry
+                        renameMuezzinText = entry.muezzinName
+                        renameNoteText = entry.note.orEmpty()
+                        renameScope = entry.scope
+                        renameDialogError = null
+                      }
+                    },
+                    onDelete = { triggerDelete(rec) },
+                  )
+                }
+
+                if (isLoadingCatalog) {
+                  item(key = "catalog_loading_state") {
+                    Column(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                      CircularProgressIndicator(modifier = Modifier.size(34.dp))
+                      Spacer(Modifier.height(10.dp))
+                      Text(
+                        text = "جاري جلب قائمة المؤذنين...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
+                } else if (filteredGroups.isEmpty()) {
+                  item(key = "catalog_empty_state") {
+                    Column(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                      Text(
+                        text = when {
+                          onlyDownloaded -> "لا توجد تسجيلات محمّلة بعد"
+                          sanitizedGroups.isEmpty() -> "لم تتوفر قائمة المؤذنين حالياً"
+                          else -> "لا توجد نتائج مطابقة للبحث"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      if (sanitizedGroups.isEmpty() && !onlyDownloaded) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                          onClick = { loadCatalog(forceRefresh = true) },
+                          modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                          Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                          Spacer(Modifier.width(6.dp))
+                          Text("إعادة المحاولة")
+                        }
+                      }
+                    }
+                  }
+                } else {
                   items(filteredGroups, key = { it.id }) { group ->
                     val isExpanded = expandedGroups[group.id] ?: false
                     val isGroupSelected = activeConfigIds.contains(group.id) ||
@@ -958,10 +1186,29 @@ fun MuadhinPickerSheet(
                       onPlayRecording = { rec -> togglePlayRecording(group, rec) },
                       onDownloadRecording = { rec -> triggerDownload(rec) },
                       onDeleteRecording = { rec -> triggerDelete(rec) },
+                      onRenameCustomRecording = { rec ->
+                        customEntries.firstOrNull { it.id == rec.id }?.let { entry ->
+                          renamingCustomEntry = entry
+                          renameMuezzinText = entry.muezzinName
+                          renameNoteText = entry.note.orEmpty()
+                          renameScope = entry.scope
+                          renameDialogError = null
+                        }
+                      },
                       onSelectRecording = { rec -> handleSelectRecording(group, rec) },
                       onLongClickRecording = { rec ->
-                        noteEditingRecording = rec
-                        noteEditingText = muezzinNotes[rec.id].orEmpty()
+                        if (rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) {
+                          customEntries.firstOrNull { it.id == rec.id }?.let { entry ->
+                            renamingCustomEntry = entry
+                            renameMuezzinText = entry.muezzinName
+                            renameNoteText = entry.note.orEmpty()
+                            renameScope = entry.scope
+                            renameDialogError = null
+                          }
+                        } else {
+                          noteEditingRecording = rec
+                          noteEditingText = muezzinNotes[rec.id].orEmpty()
+                        }
                       },
                     )
                   }
@@ -1030,6 +1277,275 @@ fun MuadhinPickerSheet(
           TextButton(onClick = { noteEditingRecording = null }) {
             Text("إلغاء")
           }
+        }
+      },
+    )
+  }
+
+  if (showAddCustomDialog && pendingPickedAudioUri != null) {
+    AlertDialog(
+      onDismissRequest = {
+        if (!isSavingCustomAdhan) {
+          showAddCustomDialog = false
+          pendingPickedAudioUri = null
+          addDialogError = null
+        }
+      },
+      title = {
+        Text(
+          text = "إضافة أذان من جهازي",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedTextField(
+            value = addMuezzinName,
+            onValueChange = {
+              addMuezzinName = it
+              addDialogError = null
+            },
+            label = { Text("اسم المؤذن *") },
+            placeholder = { Text("مثال: الشيخ محمد رفعت") },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("custom_adhan_name_input"),
+          )
+          OutlinedTextField(
+            value = addNoteText,
+            onValueChange = { addNoteText = it },
+            label = { Text("ملاحظة (اختياري)") },
+            placeholder = { Text("مثال: نسخة قديمة نقية") },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("custom_adhan_note_input"),
+          )
+          Text(
+            text = "نطاق الأذان",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CustomAdhanScope.entries.forEach { scopeOpt ->
+              FilterChip(
+                selected = addScope == scopeOpt,
+                onClick = { addScope = scopeOpt },
+                label = { Text(scopeOpt.arabicLabel) },
+                modifier = Modifier.heightIn(min = 48.dp),
+              )
+            }
+          }
+          if (!addDialogError.isNullOrBlank()) {
+            Text(
+              text = addDialogError.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          enabled = !isSavingCustomAdhan,
+          onClick = {
+            val trimmed = addMuezzinName.trim()
+            if (trimmed.isBlank()) {
+              addDialogError = "يرجى إدخال اسم المؤذن"
+              return@Button
+            }
+            val uri = pendingPickedAudioUri ?: return@Button
+            isSavingCustomAdhan = true
+            addDialogError = null
+            scope.launch {
+              val res = soundRepository.saveCustomAdhanFromUri(
+                uri = uri,
+                muezzinName = trimmed,
+                note = addNoteText.trim().takeIf { it.isNotBlank() },
+                scope = addScope,
+              )
+              isSavingCustomAdhan = false
+              res.onSuccess { entry ->
+                val loaded = soundRepository.loadCustomAdhans()
+                customEntries = loaded
+                downloadedMap[entry.id] = true
+                showAddCustomDialog = false
+                pendingPickedAudioUri = null
+              }.onFailure { err ->
+                addDialogError = err.message ?: "تعذر حفظ ملف الأذان"
+              }
+            }
+          },
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("custom_adhan_save_button"),
+        ) {
+          if (isSavingCustomAdhan) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(16.dp),
+              strokeWidth = 2.dp,
+              color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Spacer(Modifier.width(6.dp))
+          }
+          Text("حفظ")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          enabled = !isSavingCustomAdhan,
+          onClick = {
+            showAddCustomDialog = false
+            pendingPickedAudioUri = null
+            addDialogError = null
+          },
+        ) {
+          Text("إلغاء")
+        }
+      },
+    )
+  }
+
+  renamingCustomEntry?.let { entry ->
+    AlertDialog(
+      onDismissRequest = {
+        renamingCustomEntry = null
+        renameDialogError = null
+      },
+      title = {
+        Text(
+          text = "تعديل بيانات الأذان",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedTextField(
+            value = renameMuezzinText,
+            onValueChange = {
+              renameMuezzinText = it
+              renameDialogError = null
+            },
+            label = { Text("اسم المؤذن *") },
+            singleLine = true,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("custom_adhan_rename_input"),
+          )
+          OutlinedTextField(
+            value = renameNoteText,
+            onValueChange = { renameNoteText = it },
+            label = { Text("ملاحظة (اختياري)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CustomAdhanScope.entries.forEach { scopeOpt ->
+              FilterChip(
+                selected = renameScope == scopeOpt,
+                onClick = { renameScope = scopeOpt },
+                label = { Text(scopeOpt.arabicLabel) },
+                modifier = Modifier.heightIn(min = 48.dp),
+              )
+            }
+          }
+          if (!renameDialogError.isNullOrBlank()) {
+            Text(
+              text = renameDialogError.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val trimmed = renameMuezzinText.trim()
+            if (trimmed.isBlank()) {
+              renameDialogError = "يرجى إدخال اسم المؤذن"
+              return@Button
+            }
+            scope.launch {
+              val res = soundRepository.renameCustomAdhan(
+                id = entry.id,
+                newMuezzinName = trimmed,
+                newNote = renameNoteText.trim(),
+                newScope = renameScope,
+              )
+              res.onSuccess {
+                customEntries = soundRepository.loadCustomAdhans()
+                renamingCustomEntry = null
+              }.onFailure { err ->
+                renameDialogError = err.message ?: "تعذر تعديل البيانات"
+              }
+            }
+          },
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("custom_adhan_rename_save_button"),
+        ) {
+          Text("حفظ")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            renamingCustomEntry = null
+            renameDialogError = null
+          },
+        ) {
+          Text("إلغاء")
+        }
+      },
+    )
+  }
+
+  deletingCustomEntry?.let { entry ->
+    AlertDialog(
+      onDismissRequest = { deletingCustomEntry = null },
+      title = {
+        Text(
+          text = "حذف الأذان المضاف",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+      },
+      text = {
+        Text("هل تريد حذف «${entry.muezzinName}» من قسم أذاني؟")
+      },
+      confirmButton = {
+        Button(
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+          ),
+          onClick = {
+            if (activeRecording?.id == entry.id) {
+              stopPreview()
+            }
+            scope.launch {
+              soundRepository.deleteCustomAdhan(entry.id)
+              downloadedMap.remove(entry.id)
+              customEntries = soundRepository.loadCustomAdhans()
+              deletingCustomEntry = null
+            }
+          },
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("custom_adhan_delete_confirm_button"),
+        ) {
+          Text("حذف")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { deletingCustomEntry = null }) {
+          Text("إلغاء")
         }
       },
     )
@@ -1450,6 +1966,7 @@ private fun MuezzinGroupCard(
   onPlayRecording: (AdhanRecordingItem) -> Unit,
   onDownloadRecording: (AdhanRecordingItem) -> Unit,
   onDeleteRecording: (AdhanRecordingItem) -> Unit,
+  onRenameCustomRecording: (AdhanRecordingItem) -> Unit = {},
   onSelectRecording: (AdhanRecordingItem) -> Unit,
   onLongClickRecording: (AdhanRecordingItem) -> Unit,
 ) {
@@ -1553,9 +2070,11 @@ private fun MuezzinGroupCard(
               isSelected = activeConfigIds.contains(rec.id),
               has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
               personalNote = muezzinNotes[rec.id],
+              isCustomUserEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX),
               onPlay = { onPlayRecording(rec) },
               onDownload = { onDownloadRecording(rec) },
               onDelete = { onDeleteRecording(rec) },
+              onRenameCustom = { onRenameCustomRecording(rec) },
               onSelect = { onSelectRecording(rec) },
               onLongClickNote = { onLongClickRecording(rec) },
             )
@@ -1580,9 +2099,11 @@ private fun RecordingRowItem(
   isSelected: Boolean,
   has404Warning: Boolean,
   personalNote: String?,
+  isCustomUserEntry: Boolean = false,
   onPlay: () -> Unit,
   onDownload: () -> Unit,
   onDelete: () -> Unit,
+  onRenameCustom: () -> Unit = {},
   onSelect: () -> Unit,
   onLongClickNote: () -> Unit,
 ) {
@@ -1607,7 +2128,7 @@ private fun RecordingRowItem(
       .combinedClickable(
         onClick = {},
         onLongClick = onLongClickNote,
-        onLongClickLabel = "إضافة أو تعديل ملاحظة شخصية",
+        onLongClickLabel = if (isCustomUserEntry) "تعديل بيانات الأذان" else "إضافة أو تعديل ملاحظة شخصية",
       )
       .testTag("muadhin_recording_${recording.id}"),
   ) {
@@ -1693,7 +2214,34 @@ private fun RecordingRowItem(
           }
         }
 
-        if (isDownloaded) {
+        if (isCustomUserEntry) {
+          IconButton(
+            onClick = onRenameCustom,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("muadhin_rename_${recording.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Edit,
+              contentDescription = "تعديل اسم الأذان",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+          IconButton(
+            onClick = onDelete,
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("muadhin_delete_custom_${recording.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Delete,
+              contentDescription = "حذف الأذان المضاف",
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        } else if (isDownloaded) {
           Icon(
             imageVector = Icons.Filled.Check,
             contentDescription = "تم التحميل",
@@ -1802,6 +2350,169 @@ private fun RecordingRowItem(
           )
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun MyCustomAdhansSectionHeader(
+  count: Int,
+  onAddCustomAdhan: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("muadhin_my_adhans_header"),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.weight(1f),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.AudioFile,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(22.dp),
+        )
+        Column {
+          val badge = if (count > 0) " (${PrayerFormatters.toArabicIndicDigits(count)})" else ""
+          Text(
+            text = "أذاني$badge",
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontFamily = AmiriFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 18.sp,
+            ),
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = if (count == 0) {
+              "أضف ملف أذان صوتي من جهازك باسم المؤذن"
+            } else {
+              "ملفات الأذان المحلية المضافة من جهازك"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      Spacer(Modifier.width(8.dp))
+
+      FilledTonalButton(
+        onClick = onAddCustomAdhan,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("muadhin_add_custom_button"),
+      ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("إضافة أذان من جهازي", maxLines = 1)
+      }
+    }
+  }
+}
+
+@Composable
+private fun CustomAdhanGroupCard(
+  group: MuezzinGroup,
+  recording: AdhanRecordingItem,
+  isPlayingThis: Boolean,
+  isBuffering: Boolean,
+  isActivelyPlaying: Boolean,
+  isSelected: Boolean,
+  isSelecting: Boolean,
+  isDownloaded: Boolean,
+  onPlay: () -> Unit,
+  onSelect: () -> Unit,
+  onRename: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = if (isSelected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else {
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+    },
+    border = if (isSelected) {
+      BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else {
+      BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    },
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("muadhin_custom_card_${recording.id}"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = group.arabicName,
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontFamily = AmiriFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+          ),
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
+        )
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+          Text(
+            text = if (recording.isFajr) "الفجر فقط" else "كل الصلوات",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+          )
+        }
+      }
+
+      RecordingRowItem(
+        recording = recording,
+        isPlayingThis = isPlayingThis,
+        isBuffering = isBuffering,
+        isActivelyPlaying = isActivelyPlaying,
+        isDownloaded = isDownloaded,
+        isDownloading = false,
+        downloadProgress = 0f,
+        isSelecting = isSelecting,
+        isSelected = isSelected,
+        has404Warning = false,
+        personalNote = group.placeDetailAr,
+        isCustomUserEntry = true,
+        onPlay = onPlay,
+        onDownload = {},
+        onDelete = onDelete,
+        onRenameCustom = onRename,
+        onSelect = onSelect,
+        onLongClickNote = onRename,
+      )
     }
   }
 }

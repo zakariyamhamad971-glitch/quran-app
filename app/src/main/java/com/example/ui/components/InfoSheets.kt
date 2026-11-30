@@ -524,8 +524,6 @@ fun CreditsAndIntegrityDialog(
               text = crashText.ifBlank { "لا توجد أخطاء مسجلة" },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 8,
-              overflow = TextOverflow.Ellipsis,
             )
           }
         }

@@ -62,8 +62,11 @@ class QuranRepository(
         diskCache.writeVerifiedBytes("api/chapters_ar.json", body)
         body
       }
-      val parsed = chaptersAdapter.fromJson(bytes.decodeToString())
-        ?: error("تعذر قراءة بيانات السور")
+      val parsed = runCatching { chaptersAdapter.fromJson(bytes.decodeToString()) }.getOrNull()
+        ?: run {
+          diskCache.deleteFile("api/chapters_ar.json")
+          error("تعذر قراءة بيانات السور")
+        }
       val list = parsed.chapters.map { dto ->
         SurahMeta(
           id = dto.id,
@@ -89,19 +92,25 @@ class QuranRepository(
 
       val cachedBytes = diskCache.readVerifiedBytes("api/juzs_resolved.json")
       if (cachedBytes != null) {
-        val root = JSONObject(cachedBytes.decodeToString())
-        val arr = root.getJSONArray("juzs")
-        val list = (0 until arr.length()).map { idx ->
-          val obj = arr.getJSONObject(idx)
-          JuzMeta(
-            juzNumber = obj.getInt("juzNumber"),
-            startPage = obj.getInt("startPage"),
-            firstSurahId = obj.getInt("firstSurahId"),
-            firstAyah = obj.getInt("firstAyah"),
-          )
+        val cachedList = runCatching {
+          val root = JSONObject(cachedBytes.decodeToString())
+          val arr = root.getJSONArray("juzs")
+          (0 until arr.length()).map { idx ->
+            val obj = arr.getJSONObject(idx)
+            JuzMeta(
+              juzNumber = obj.getInt("juzNumber"),
+              startPage = obj.getInt("startPage"),
+              firstSurahId = obj.getInt("firstSurahId"),
+              firstAyah = obj.getInt("firstAyah"),
+            )
+          }
+        }.getOrNull()
+        if (cachedList != null) {
+          cachedJuzs = cachedList
+          return@withContext cachedList
+        } else {
+          diskCache.deleteFile("api/juzs_resolved.json")
         }
-        cachedJuzs = list
-        return@withContext list
       }
 
       val juzResp = QuranApiClient.quranComApi.getJuzsRaw()
@@ -163,24 +172,28 @@ class QuranRepository(
 
       val cachedBytes = diskCache.readVerifiedBytes("api/juz_quarters_v1.json")
       if (cachedBytes != null) {
-        val root = JSONObject(cachedBytes.decodeToString())
-        val arr = root.getJSONArray("quarters")
-        val list = (0 until arr.length()).map { idx ->
-          val obj = arr.getJSONObject(idx)
-          JuzQuarterMeta(
-            rubNumber = obj.getInt("rubNumber"),
-            juzNumber = obj.getInt("juzNumber"),
-            hizbNumber = obj.getInt("hizbNumber"),
-            quarterInHizb = obj.getInt("quarterInHizb"),
-            pageNumber = obj.getInt("pageNumber"),
-            surahId = obj.getInt("surahId"),
-            ayahNumber = obj.getInt("ayahNumber"),
-            openingWords = obj.getString("openingWords"),
-          )
-        }
-        if (list.isNotEmpty()) {
-          cachedJuzQuarters = list
-          return@withContext list
+        val cachedQuarters = runCatching {
+          val root = JSONObject(cachedBytes.decodeToString())
+          val arr = root.getJSONArray("quarters")
+          (0 until arr.length()).map { idx ->
+            val obj = arr.getJSONObject(idx)
+            JuzQuarterMeta(
+              rubNumber = obj.getInt("rubNumber"),
+              juzNumber = obj.getInt("juzNumber"),
+              hizbNumber = obj.getInt("hizbNumber"),
+              quarterInHizb = obj.getInt("quarterInHizb"),
+              pageNumber = obj.getInt("pageNumber"),
+              surahId = obj.getInt("surahId"),
+              ayahNumber = obj.getInt("ayahNumber"),
+              openingWords = obj.getString("openingWords"),
+            )
+          }
+        }.getOrNull()
+        if (!cachedQuarters.isNullOrEmpty()) {
+          cachedJuzQuarters = cachedQuarters
+          return@withContext cachedQuarters
+        } else {
+          diskCache.deleteFile("api/juz_quarters_v1.json")
         }
       }
 
@@ -288,8 +301,11 @@ class QuranRepository(
         diskCache.writeVerifiedBytes("api/verse_1_1.json", body)
         body
       }
-      val parsed = verseKeyAdapter.fromJson(bytes.decodeToString())
-        ?: error("تعذر قراءة بيانات البسملة")
+      val parsed = runCatching { verseKeyAdapter.fromJson(bytes.decodeToString()) }.getOrNull()
+        ?: run {
+          diskCache.deleteFile("api/verse_1_1.json")
+          error("تعذر قراءة بيانات البسملة")
+        }
       cachedBasmalahWords = parsed.verse.words
       parsed.verse.words
     }
@@ -303,8 +319,11 @@ class QuranRepository(
       diskCache.writeVerifiedBytes("api/page_$pageNumber.json", body)
       body
     }
-    return pageAdapter.fromJson(pageBytes.decodeToString())
-      ?: error("تعذر قراءة الصفحة $pageNumber")
+    return runCatching { pageAdapter.fromJson(pageBytes.decodeToString()) }.getOrNull()
+      ?: run {
+        diskCache.deleteFile("api/page_$pageNumber.json")
+        error("تعذر قراءة الصفحة $pageNumber")
+      }
   }
 
   suspend fun getExistingPageHeaderMeta(pageNumber: Int): PdfPageHeaderMeta? = withContext(Dispatchers.IO) {

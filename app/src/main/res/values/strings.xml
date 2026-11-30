@@ -49,4 +49,11 @@
     <string name="prayer_madhab_hanafi">الحنفي</string>
     <string name="prayer_high_lat_title">قاعدة خطوط العرض العليا</string>
     <string name="prayer_adjustments_title">التعديل اليدوي للدقائق</string>
+    <string name="qibla_title">القبلة</string>
+    <string name="nav_prayers">المواقيت</string>
+    <string name="nav_quran">المصحف</string>
+    <string name="nav_qibla">القبلة</string>
+    <string name="nav_alarms">المنبهات</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="custom_adhans_section_title">أذاني</string>
 </resources>

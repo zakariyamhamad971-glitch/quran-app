@@ -191,15 +191,47 @@ object AdhanNotificationHelper {
     return builder.build()
   }
 
-  fun refreshPersistentCountdownNotification(
+  @Volatile
+  var lastPostTimeMs: Long = 0L
+    private set
+
+  fun isChannelEnabled(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+    val channel = nm.getNotificationChannel(CHANNEL_PRAYER_COUNTDOWN) ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
+  }
+
+  fun isPermissionGranted(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) == PackageManager.PERMISSION_GRANTED
+    }
+    return true
+  }
+
+  suspend fun buildPersistentCountdownNotification(context: Context): Notification? {
+    val prefs = com.example.data.prefs.ReaderPreferences(context.applicationContext)
+    val persisted = prefs.readPrayerPreferencesOnce()
+    return buildPersistentCountdownNotification(
+      context = context,
+      settings = persisted.settings,
+      adhanSettings = persisted.adhanSettings,
+      cachedSchedule = persisted.cachedSchedule,
+      repository = PrayerTimesRepository(),
+    )
+  }
+
+  fun buildPersistentCountdownNotification(
     context: Context,
     settings: PrayerSettingsState,
     adhanSettings: AdhanSettingsState,
     cachedSchedule: CachedPrayerSchedule?,
     repository: PrayerTimesRepository = PrayerTimesRepository(),
-  ) {
+  ): Notification? {
     ensureChannels(context)
-    val nm = context.getSystemService(NotificationManager::class.java) ?: return
     val location = settings.location ?: SavedPrayerLocation(
       latitude = 30.0444,
       longitude = 31.2357,
@@ -209,8 +241,7 @@ object AdhanNotificationHelper {
       isManual = false,
     )
     if (!adhanSettings.persistentCountdownEnabled || !canPostNotifications(context)) {
-      nm.cancel(NOTIFICATION_ID_PRAYER_COUNTDOWN)
-      return
+      return null
     }
 
     val nowMs = System.currentTimeMillis()
@@ -245,23 +276,25 @@ object AdhanNotificationHelper {
         day = tomorrowCal.get(java.util.Calendar.DAY_OF_MONTH),
       )
 
-    val nextTarget = repository.resolveNextPrayer(todayRec, tomorrowRec, nowMs)
-    if (nextTarget == null) {
-      nm.cancel(NOTIFICATION_ID_PRAYER_COUNTDOWN)
-      return
-    }
+    val nextTarget = repository.resolveNextPrayer(todayRec, tomorrowRec, nowMs) ?: return null
 
     val formattedTime = PrayerFormatters.formatTime12hArabic(nextTarget.targetEpochMs, location.timeZoneId)
-    val tomorrowSuffix = if (nextTarget.isTomorrow) " (غداً)" else ""
+    val tomorrowSuffix = if (nextTarget.isTomorrow) " (غدًا)" else ""
     val title = "${nextTarget.prayerType.arabicName} في $formattedTime$tomorrowSuffix"
-    val appLabel = context.getString(R.string.app_name)
     val cityOnly = location.cityOnlyOrNull()
     val remainingMs = (nextTarget.targetEpochMs - nowMs).coerceAtLeast(0L)
     val elapsedBase = SystemClock.elapsedRealtime() + remainingMs
 
+    val timeIconRes = when (nextTarget.prayerType) {
+      PrayerType.FAJR -> R.drawable.ic_prayer_dawn
+      PrayerType.SUNRISE, PrayerType.DHUHR, PrayerType.ASR -> R.drawable.ic_prayer_sun
+      PrayerType.MAGHRIB -> R.drawable.ic_prayer_sunset
+      PrayerType.ISHA -> R.drawable.ic_prayer_moon
+    }
+
     val collapsedViews = RemoteViews(context.packageName, R.layout.notification_prayer_collapsed).apply {
       setTextViewText(R.id.notif_next_prayer_title, title)
-      setTextViewText(R.id.notif_app_label, appLabel)
+      setImageViewResource(R.id.notif_time_icon, timeIconRes)
       setChronometer(R.id.notif_countdown_chrono, elapsedBase, null, true)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         setChronometerCountDown(R.id.notif_countdown_chrono, true)
@@ -270,20 +303,16 @@ object AdhanNotificationHelper {
 
     val expandedViews = RemoteViews(context.packageName, R.layout.notification_prayer_expanded).apply {
       setTextViewText(R.id.notif_next_prayer_title, title)
-      setTextViewText(R.id.notif_app_label, appLabel)
+      setImageViewResource(R.id.notif_time_icon, timeIconRes)
       setChronometer(R.id.notif_countdown_chrono, elapsedBase, null, true)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         setChronometerCountDown(R.id.notif_countdown_chrono, true)
       }
-      if (!cityOnly.isNullOrBlank()) {
-        setViewVisibility(R.id.notif_location_label, View.VISIBLE)
-        setTextViewText(R.id.notif_location_label, cityOnly)
-      } else {
-        setViewVisibility(R.id.notif_location_label, View.GONE)
-      }
 
       val activeRecord = if (nextTarget.isTomorrow) tomorrowRec else todayRec
       val goldColor = ContextCompat.getColor(context.applicationContext, R.color.prayer_notif_gold)
+      val primaryColor = ContextCompat.getColor(context.applicationContext, R.color.prayer_notif_text_primary)
+      val secondaryColor = ContextCompat.getColor(context.applicationContext, R.color.prayer_notif_text_secondary)
       val fardSlots = listOf(
         Triple(PrayerType.FAJR, R.id.notif_p1_name, R.id.notif_p1_time),
         Triple(PrayerType.DHUHR, R.id.notif_p2_name, R.id.notif_p2_time),
@@ -311,6 +340,8 @@ object AdhanNotificationHelper {
         } else {
           setTextViewText(nameId, prayer.arabicName)
           setTextViewText(timeId, prayerTimeText)
+          setTextColor(nameId, secondaryColor)
+          setTextColor(timeId, primaryColor)
         }
       }
     }
@@ -347,16 +378,54 @@ object AdhanNotificationHelper {
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setSilent(true)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setContentIntent(contentPi)
       .setDeleteIntent(deletePi)
 
     if (!cityOnly.isNullOrBlank()) {
-      builder.setContentText(cityOnly)
+      builder.setSubText(cityOnly)
     }
 
-    runCatching {
-      nm.notify(NOTIFICATION_ID_PRAYER_COUNTDOWN, builder.build())
+    return builder.build().also { latestCountdownNotification = it }
+  }
+
+  @Volatile
+  internal var latestCountdownNotification: Notification? = null
+
+  fun refreshPersistentCountdownNotification(
+    context: Context,
+    settings: PrayerSettingsState,
+    adhanSettings: AdhanSettingsState,
+    cachedSchedule: CachedPrayerSchedule?,
+    repository: PrayerTimesRepository = PrayerTimesRepository(),
+  ) {
+    ensureChannels(context)
+    val nm = context.getSystemService(NotificationManager::class.java) ?: return
+    if (!adhanSettings.persistentCountdownEnabled || !canPostNotifications(context)) {
+      latestCountdownNotification = null
+      PrayerCountdownForegroundService.stop(context)
+      nm.cancel(NOTIFICATION_ID_PRAYER_COUNTDOWN)
+      return
+    }
+
+    val notification = buildPersistentCountdownNotification(
+      context = context,
+      settings = settings,
+      adhanSettings = adhanSettings,
+      cachedSchedule = cachedSchedule,
+      repository = repository,
+    )
+    if (notification != null) {
+      runCatching {
+        nm.notify(NOTIFICATION_ID_PRAYER_COUNTDOWN, notification)
+      }
+      lastPostTimeMs = System.currentTimeMillis()
+      PrayerCountdownForegroundService.startOrUpdate(context)
+    } else {
+      latestCountdownNotification = null
+      PrayerCountdownForegroundService.stop(context)
+      nm.cancel(NOTIFICATION_ID_PRAYER_COUNTDOWN)
     }
   }
 

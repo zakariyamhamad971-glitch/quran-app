@@ -247,6 +247,27 @@ data class MuezzinGroup(
   val recordings: List<AdhanRecordingItem>,
 )
 
+enum class CustomAdhanScope(val arabicLabel: String) {
+  ALL_PRAYERS("كل الصلوات"),
+  FAJR_ONLY("الفجر فقط");
+
+  companion object {
+    fun fromKey(raw: String?): CustomAdhanScope =
+      entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL_PRAYERS
+  }
+}
+
+@Immutable
+data class CustomAdhanEntry(
+  val id: String,
+  val fileName: String,
+  val muezzinName: String,
+  val note: String? = null,
+  val scope: CustomAdhanScope = CustomAdhanScope.ALL_PRAYERS,
+  val sizeBytes: Long = 0L,
+  val addedAtMs: Long = 0L,
+)
+
 @Immutable
 data class AdhanSoundRegistryEntry(
   val id: String,
@@ -275,3 +296,20 @@ data class ScheduledIqamaAlarm(
   val triggerEpochMs: Long,
   val config: IqamaConfig,
 )
+
+fun buildAlarmConfigForMuezzinRecording(
+  group: MuezzinGroup,
+  recording: AdhanRecordingItem,
+): PrayerAlarmConfig {
+  val isCustomUserFile = recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)
+  return PrayerAlarmConfig(
+    mode = if (isCustomUserFile) PrayerAlarmMode.CUSTOM_URI else PrayerAlarmMode.MUEZZIN,
+    muezzinId = recording.id,
+    muezzinGroupId = group.id,
+    recordingFileName = recording.fileName,
+    recordingSizeBytes = recording.sizeBytes,
+    customDisplayName = group.arabicName,
+    customUri = recording.primaryUrl,
+  )
+}
+

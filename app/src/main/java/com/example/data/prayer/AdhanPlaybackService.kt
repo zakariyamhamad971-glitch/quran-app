@@ -64,6 +64,7 @@ class AdhanPlaybackService : Service() {
         val customUriStr = intent.getStringExtra(EXTRA_CUSTOM_URI)
         val muezzinIdStr = intent.getStringExtra(EXTRA_MUEZZIN_ID)
         val muezzinGroupIdStr = intent.getStringExtra(EXTRA_MUEZZIN_GROUP_ID)
+        val recordingFileStr = intent.getStringExtra(EXTRA_RECORDING_FILE_NAME)
         val volumePercent = intent.getIntExtra(EXTRA_VOLUME_PERCENT, 100).coerceIn(10, 100)
         val vibrateEnabled = intent.getBooleanExtra(EXTRA_VIBRATE_ENABLED, true)
         val shortAlertOnly = intent.getBooleanExtra(EXTRA_SHORT_ALERT_ONLY, false)
@@ -75,6 +76,7 @@ class AdhanPlaybackService : Service() {
           customUri = customUriStr,
           muezzinId = muezzinIdStr,
           muezzinGroupId = muezzinGroupIdStr,
+          recordingFileName = recordingFileStr,
         )
 
         val notificationId = if (isIqama) {
@@ -339,6 +341,7 @@ class AdhanPlaybackService : Service() {
     const val EXTRA_CUSTOM_URI = "extra_custom_uri"
     const val EXTRA_MUEZZIN_ID = "extra_muezzin_id"
     const val EXTRA_MUEZZIN_GROUP_ID = "extra_muezzin_group_id"
+    const val EXTRA_RECORDING_FILE_NAME = "extra_recording_file_name"
     const val EXTRA_VOLUME_PERCENT = "extra_volume_percent"
     const val EXTRA_VIBRATE_ENABLED = "extra_vibrate_enabled"
     const val EXTRA_SHORT_ALERT_ONLY = "extra_short_alert_only"
@@ -376,6 +379,7 @@ class AdhanPlaybackService : Service() {
         putExtra(EXTRA_CUSTOM_URI, config.customUri)
         putExtra(EXTRA_MUEZZIN_ID, config.muezzinId)
         putExtra(EXTRA_MUEZZIN_GROUP_ID, config.muezzinGroupId)
+        putExtra(EXTRA_RECORDING_FILE_NAME, config.recordingFileName)
         putExtra(EXTRA_VOLUME_PERCENT, volumePercent)
         putExtra(EXTRA_VIBRATE_ENABLED, vibrateEnabled)
         putExtra(EXTRA_SHORT_ALERT_ONLY, shortAlertOnly)
@@ -427,6 +431,7 @@ class AdhanPlaybackService : Service() {
         putExtra(EXTRA_CUSTOM_URI, config.customUri)
         putExtra(EXTRA_MUEZZIN_ID, config.muezzinId)
         putExtra(EXTRA_MUEZZIN_GROUP_ID, config.muezzinGroupId)
+        putExtra(EXTRA_RECORDING_FILE_NAME, config.recordingFileName)
         putExtra(EXTRA_VOLUME_PERCENT, volumePercent)
         putExtra(EXTRA_VIBRATE_ENABLED, vibrateEnabled)
       }

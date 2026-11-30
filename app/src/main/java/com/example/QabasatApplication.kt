@@ -3,43 +3,52 @@ package com.example
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import com.example.ui.CrashActivity
-import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
+import com.example.ui.CrashReportActivity
 
 class QabasatApplication : Application() {
 
   override fun attachBaseContext(base: Context?) {
     super.attachBaseContext(base)
     installUncaughtExceptionHandler()
+    val ctx = base ?: this
+    runCatching {
+      StartupStabilityManager.onApplicationStart(ctx)
+    }
   }
 
   override fun onCreate() {
     installUncaughtExceptionHandler()
+    StartupStabilityManager.setStage(this, StartupStabilityManager.STAGE_APPLICATION)
     super.onCreate()
   }
 
   private fun installUncaughtExceptionHandler() {
     val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
     Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-      runCatching {
-        val sw = StringWriter()
-        val pw = PrintWriter(sw)
-        throwable.printStackTrace(pw)
-        val stackTraceStr = sw.toString()
+      val report = runCatching {
+        StartupStabilityManager.recordCrash(
+          context = this,
+          threadName = thread.name,
+          throwable = throwable,
+        )
+      }.getOrDefault(throwable.stackTraceToString())
 
-        val crashFile = File(filesDir, "crash_last.txt")
-        crashFile.writeText(stackTraceStr, Charsets.UTF_8)
-
-        val intent = Intent(this, CrashActivity::class.java).apply {
-          putExtra("extra_stack_trace", stackTraceStr)
-          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+      if (!StartupStabilityManager.isCrashReportProcess(this)) {
+        runCatching {
+          val intent = Intent(this, CrashReportActivity::class.java).apply {
+            putExtra(CrashReportActivity.EXTRA_STACK_TRACE, report)
+            addFlags(
+              Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+          }
+          startActivity(intent)
         }
-        startActivity(intent)
       }
+
       try {
-        Thread.sleep(300)
+        Thread.sleep(250)
       } catch (_: Exception) {}
 
       if (defaultHandler != null) {

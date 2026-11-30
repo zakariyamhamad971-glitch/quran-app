@@ -19,11 +19,15 @@ import com.example.data.quran.TafsirRegistryRepository
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import java.io.ByteArrayInputStream
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 class AdhanAndFeaturesUnitTest {
@@ -298,5 +302,138 @@ class AdhanAndFeaturesUnitTest {
     val results = KiwifuAdhanParser.searchAndRankGroups(groups, "أذان الشيخ مصطفى إسماعيل")
     assertEquals(1, results.size)
     assertTrue(results.first().arabicName.contains("مصطفى") && results.first().arabicName.contains("إسماعيل"))
+  }
+
+  @Test
+  fun persistentCountdownNotification_inflatesCollapsedAndExpandedRemoteViewsWithoutCrash() {
+    val context = RuntimeEnvironment.getApplication()
+    Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val settings = com.example.data.prayer.PrayerSettingsState(
+      location = com.example.data.prayer.SavedPrayerLocation(
+        latitude = 30.0444,
+        longitude = 31.2357,
+        displayName = "القاهرة",
+        countryCode = "EG",
+        timeZoneId = "Africa/Cairo",
+        isManual = true,
+      ),
+    )
+    val notification = com.example.data.prayer.AdhanNotificationHelper.buildPersistentCountdownNotification(
+      context = context,
+      settings = settings,
+      adhanSettings = AdhanSettingsState(persistentCountdownEnabled = true),
+      cachedSchedule = null,
+    )
+    val container = android.widget.FrameLayout(context)
+    val built = checkNotNull(notification)
+    @Suppress("DEPRECATION")
+    val collapsed = built.contentView
+    @Suppress("DEPRECATION")
+    val expanded = built.bigContentView
+    assertTrue(collapsed != null && expanded != null)
+    val collapsedView = collapsed!!.apply(context, container)
+    val expandedView = expanded!!.apply(context, container)
+    assertTrue(collapsedView != null && expandedView != null)
+  }
+
+  @Test
+  fun startupStability_tracksStage_recordsCrash_andPerformsSelectiveRecoveryAfterTwoFailures() {
+    val context = RuntimeEnvironment.getApplication()
+    File(context.filesDir, StartupStabilityManager.CRASH_FILE_NAME).delete()
+    val preservedFontFile = File(context.filesDir, "qabasat_verified_cache/fonts/qcf_test.ttf").apply {
+      parentFile?.mkdirs()
+      writeText("font-ok")
+    }
+    val derivedApiCache = File(context.filesDir, "qabasat_verified_cache/api/page_1.json").apply {
+      parentFile?.mkdirs()
+      writeText("{\"bad\":true}")
+    }
+    val derivedMushafJson = File(context.filesDir, "pdf_mushafs/manifest.json").apply {
+      parentFile?.mkdirs()
+      writeText("{corrupt")
+    }
+    val tempBitmapCache = File(context.cacheDir, "page_bitmap_1.png").apply {
+      writeText("tmp")
+    }
+
+    // First failed startup
+    assertFalse(StartupStabilityManager.onApplicationStart(context))
+    StartupStabilityManager.setStage(context, StartupStabilityManager.STAGE_DATASTORE)
+    val report = StartupStabilityManager.recordCrash(context, "main", IllegalStateException("Boom on launch"))
+    assertTrue(report.contains("StartupStage: ${StartupStabilityManager.STAGE_DATASTORE}"))
+    assertTrue(report.contains("IllegalStateException: Boom on launch"))
+    assertNotNull(StartupStabilityManager.readLastCrashReport(context))
+    assertTrue(StartupStabilityManager.consumePendingCrashReport(context))
+
+    // Second consecutive startup while previous startup was still in progress -> selective recovery
+    assertTrue(StartupStabilityManager.onApplicationStart(context))
+    assertTrue(StartupStabilityManager.consumePendingDerivedPrefsClear(context))
+    assertFalse(derivedApiCache.exists())
+    assertFalse(derivedMushafJson.exists())
+    assertFalse(tempBitmapCache.exists())
+    assertTrue(preservedFontFile.exists())
+
+    // Completing startup resets crash streak so next launch is clean
+    StartupStabilityManager.markStartupComplete(context)
+    assertFalse(StartupStabilityManager.onApplicationStart(context))
+  }
+
+  @Test
+  fun customAdhans_saveValidateMergeRenameDeleteAndMissingFallback() = runTest {
+    val context = RuntimeEnvironment.getApplication()
+    val repo = com.example.data.prayer.AdhanSoundRepository(context)
+    // Clean previous state if any
+    repo.loadCustomAdhans().forEach { repo.deleteCustomAdhan(it.id) }
+
+    // 1) Reject HTML disguised as audio
+    val htmlRes = repo.saveCustomAdhanFromStream(
+      input = ByteArrayInputStream("<html><body>404</body></html>".toByteArray()),
+      originalFileName = "fake.mp3",
+      mimeType = "audio/mpeg",
+      muezzinName = "الشيخ أحمد",
+      note = null,
+      scope = com.example.data.prayer.CustomAdhanScope.ALL_PRAYERS,
+    )
+    assertTrue(htmlRes.isFailure)
+
+    // 2) Valid ID3 MP3 stream succeeds & merges with Kiwifu group
+    val validMp3Bytes = ByteArray(1024).apply {
+      this[0] = 'I'.code.toByte()
+      this[1] = 'D'.code.toByte()
+      this[2] = '3'.code.toByte()
+    }
+    val saveRes = repo.saveCustomAdhanFromStream(
+      input = ByteArrayInputStream(validMp3Bytes),
+      originalFileName = "my_adhan.mp3",
+      mimeType = "audio/mpeg",
+      muezzinName = "مصطفى إسماعيل",
+      note = "نسخة نادرة",
+      scope = com.example.data.prayer.CustomAdhanScope.FAJR_ONLY,
+    )
+    assertTrue(saveRes.isSuccess)
+    val saved = saveRes.getOrThrow()
+    assertTrue(saved.id.startsWith(com.example.data.prayer.AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX))
+    assertTrue(repo.isMuezzinDownloaded(saved.id))
+
+    val kiwifu = KiwifuAdhanParser.parseListingToGroups(
+      listOf(KiwifuRemoteFile("Mostafa_Ismail_1_(مصطفى_إسماعيل_-_مصر).mp3", 120_000L)),
+    )
+    val (customGroups, mergedKiwifu) = repo.mergeCustomAdhansWithGroups(repo.loadCustomAdhans(), kiwifu)
+    assertEquals(1, customGroups.size)
+    assertEquals(2, mergedKiwifu.first().recordings.size)
+    assertEquals(saved.id, mergedKiwifu.first().recordings.first().id)
+
+    // 3) Rename custom adhan
+    val renamedRes = repo.renameCustomAdhan(saved.id, "الشيخ مصطفى إسماعيل", "جديد", com.example.data.prayer.CustomAdhanScope.ALL_PRAYERS)
+    assertTrue(renamedRes.isSuccess)
+    assertEquals("الشيخ مصطفى إسماعيل", repo.loadCustomAdhans().first { it.id == saved.id }.muezzinName)
+
+    // 4) Delete custom adhan and verify missing local file resolves safely without crash
+    val cfg = com.example.data.prayer.buildAlarmConfigForMuezzinRecording(customGroups.first(), customGroups.first().recordings.first())
+    assertEquals(PrayerAlarmMode.CUSTOM_URI, cfg.mode)
+    assertTrue(repo.deleteCustomAdhan(saved.id))
+    assertFalse(repo.isMuezzinDownloaded(saved.id))
+    val fallbackAfterDelete = repo.resolvePlayableUri(cfg, PrayerType.FAJR)
+    assertTrue(fallbackAfterDelete == null || fallbackAfterDelete.toString().isNotEmpty())
   }
 }

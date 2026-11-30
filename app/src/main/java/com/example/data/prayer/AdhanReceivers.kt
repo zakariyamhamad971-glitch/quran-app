@@ -3,7 +3,9 @@ package com.example.data.prayer
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.example.StartupStabilityManager
 import com.example.data.prefs.ReaderPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,6 +90,10 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
 
         // Refresh persistent countdown notification + top-up next 48h alarms
         AdhanAlarmScheduler.syncFromPreferences(appCtx, persisted)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        runCatching { StartupStabilityManager.recordCrash(appCtx, Thread.currentThread().name, t) }
       } finally {
         pendingResult.finish()
       }
@@ -133,6 +139,10 @@ class AdhanBootRescheduleReceiver : BroadcastReceiver() {
           persisted = persisted.copy(cachedSchedule = updatedSchedule),
           repository = repository,
         )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        runCatching { StartupStabilityManager.recordCrash(appCtx, Thread.currentThread().name, t) }
       } finally {
         pendingResult.finish()
       }
@@ -154,6 +164,10 @@ class AdhanNotificationActionReceiver : BroadcastReceiver() {
           ReaderPreferences(appCtx).markPrayerCompleted(dateKey = dateKey, prayerKey = prayerKey)
         }
         AdhanPlaybackService.stopAdhan(appCtx)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        runCatching { StartupStabilityManager.recordCrash(appCtx, Thread.currentThread().name, t) }
       } finally {
         pendingResult.finish()
       }

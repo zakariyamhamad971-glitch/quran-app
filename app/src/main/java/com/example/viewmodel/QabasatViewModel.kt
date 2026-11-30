@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.StartupStabilityManager
 import com.example.data.audio.AudioBatchUiSummary
 import com.example.data.audio.AudioDownloadManager
 import com.example.data.audio.AudioRepository
@@ -249,6 +250,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     .map { it.activeMushafIsPdf }
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+  val hasPromptedNotificationPermissionState: StateFlow<Boolean?> = preferences.stateFlow
+    .map<_, Boolean?> { it.hasPromptedNotificationPermission }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
   val pdfTransferStates: StateFlow<Map<String, PdfMushafTransferState>> = pdfMushafRepository.transferStates
   val offlinePdfIds: StateFlow<Set<String>> = pdfMushafRepository.offlineDownloadedIds
@@ -596,11 +602,14 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   private fun bootstrap() {
     viewModelScope.launch {
+      StartupStabilityManager.setStage(getApplication(), StartupStabilityManager.STAGE_DATASTORE)
+      preferences.clearDerivedPreferencesIfRequested(getApplication())
       val saved: PersistedReaderState = preferences.stateFlow.first()
-      val cachedManifest = pdfMushafRepository.readCachedManifestOrEmpty()
-      val cachedGuide = pdfMushafRepository.readCachedColorsGuideOrNull()
+      StartupStabilityManager.setStage(getApplication(), StartupStabilityManager.STAGE_REPOSITORY)
+      val cachedManifest = runCatching { pdfMushafRepository.readCachedManifestOrEmpty() }.getOrDefault(emptyList())
+      val cachedGuide = runCatching { pdfMushafRepository.readCachedColorsGuideOrNull() }.getOrNull()
       val orderedCachedSections = if (cachedGuide != null) {
-        ColorsGuideParser.orderSectionsByManifest(cachedGuide.riwayat, cachedManifest)
+        runCatching { ColorsGuideParser.orderSectionsByManifest(cachedGuide.riwayat, cachedManifest) }.getOrDefault(emptyList())
       } else {
         emptyList()
       }
@@ -731,6 +740,15 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   fun startMushafDownload(item: MushafItem) {
     mushafDownloadManager.startDownload(item) {
       fontSizingFailedKeys.clear()
+      if (_uiState.value.surahs.isEmpty()) {
+        quranRepository.getSurahs().onSuccess { surahs ->
+          if (surahs.isNotEmpty()) {
+            cachedSurahsById = surahs.associateBy { it.id }
+            playbackController.updateSurahNames(surahs.associate { it.id to it.nameArabic })
+            _uiState.update { it.copy(surahs = surahs, metadataError = null) }
+          }
+        }
+      }
       preferences.addDownloadedMushaf(item.id)
       preferences.setActiveTextMushaf(item.id, item.edition)
       val wasPdf = _uiState.value.activeMushafIsPdf
@@ -753,6 +771,12 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun cancelMushafDownload(id: String) {
     mushafDownloadManager.cancelDownload(id)
+  }
+
+  fun markNotificationPermissionPrompted() {
+    viewModelScope.launch {
+      preferences.markNotificationPermissionPrompted()
+    }
   }
 
   fun selectActiveMushaf(id: String) {

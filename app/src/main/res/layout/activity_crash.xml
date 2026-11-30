@@ -13,7 +13,7 @@
         android:text="حدث خطأ غير متوقع"
         android:textSize="20sp"
         android:textStyle="bold"
-        android:textColor="#D32F2F"
+        android:textColor="#B71C1C"
         android:gravity="center"
         android:layout_marginBottom="12dp" />
 
@@ -23,25 +23,54 @@
         android:layout_weight="1"
         android:background="#FFF0F0"
         android:padding="12dp"
-        android:layout_marginBottom="16dp">
+        android:layout_marginBottom="14dp">
 
         <TextView
             android:id="@+id/crashStackTraceText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textIsSelectable="true"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:fontFamily="monospace"
-            android:textColor="#333333" />
+            android:textColor="#212121" />
     </ScrollView>
 
-    <Button
-        android:id="@+id/copyCrashButton"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:text="نسخ الخطأ للحافظة"
-        android:textSize="16sp"
-        android:backgroundTint="#D32F2F"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="8dp">
+
+        <Button
+            android:id="@+id/copyCrashButton"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="6dp"
+            android:text="نسخ"
+            android:textSize="15sp"
+            android:backgroundTint="#B71C1C"
+            android:textColor="#FFFFFF" />
+
+        <Button
+            android:id="@+id/shareCrashButton"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:text="مشاركة"
+            android:textSize="15sp"
+            android:backgroundTint="#0F6B50"
+            android:textColor="#FFFFFF" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/restartAppButton"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:text="فتح التطبيق"
+        android:textSize="15sp"
+        android:backgroundTint="#455A64"
         android:textColor="#FFFFFF" />
 
 </LinearLayout>
