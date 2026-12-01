@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.prayer.AdhanAlarmScheduler
+import com.example.data.prayer.AdhanAudioChannel
 import com.example.data.prayer.AdhanPlaybackService
 import com.example.data.prayer.AdhanSettingsState
 import com.example.data.prayer.AsrMadhab
@@ -149,6 +150,8 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
       append("|notif=").append(persisted.adhanSettings.persistentCountdownEnabled)
       append("|pre=").append(persisted.adhanSettings.preAdhanMinutes)
       append("|vol=").append(persisted.adhanSettings.adhanVolumePercent)
+      append("|ch=").append(persisted.adhanSettings.audioChannel.name)
+      append("|guard=").append(persisted.adhanSettings.minVolumeGuardEnabled)
       append("|vib=").append(persisted.adhanSettings.vibrateOnAdhan)
       append("|short=").append(persisted.adhanSettings.shortAlertOnly)
       append("|cfg=").append(AdhanSettingsState.encodeConfigsJson(persisted.adhanSettings.perPrayerConfig))
@@ -356,6 +359,18 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
+  fun setAdhanAudioChannel(channel: AdhanAudioChannel) {
+    viewModelScope.launch {
+      preferences.setAdhanAudioChannel(channel)
+    }
+  }
+
+  fun setAdhanMinVolumeGuardEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      preferences.setAdhanMinVolumeGuardEnabled(enabled)
+    }
+  }
+
   fun setAdhanVibrateEnabled(enabled: Boolean) {
     viewModelScope.launch {
       preferences.setAdhanVibrateEnabled(enabled)
@@ -451,6 +466,8 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
       locationName = locationName,
       volumePercent = latestPrefs.adhanSettings.adhanVolumePercent,
       vibrateEnabled = latestPrefs.adhanSettings.vibrateOnAdhan,
+      audioChannel = latestPrefs.adhanSettings.audioChannel,
+      minVolumeGuardEnabled = latestPrefs.adhanSettings.minVolumeGuardEnabled,
     )
   }
 

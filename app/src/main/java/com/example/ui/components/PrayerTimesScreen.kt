@@ -119,6 +119,7 @@ fun PrayerHomeScreen(
   surahs: List<SurahMeta>,
   currentPage: Int,
   isDarkTheme: Boolean,
+  hideLastReadSurah: Boolean = false,
   onToggleTheme: () -> Unit,
   onOpenMushafIndex: () -> Unit,
   onResumeReader: () -> Unit,
@@ -170,8 +171,12 @@ fun PrayerHomeScreen(
     }
   }
 
-  val lastReadSurahName = remember(surahs, currentPage) {
-    surahs.firstOrNull { currentPage in it.startPage..it.endPage }?.nameArabic
+  val lastReadSurahName = remember(surahs, currentPage, hideLastReadSurah) {
+    if (hideLastReadSurah) {
+      null
+    } else {
+      surahs.firstOrNull { currentPage in it.startPage..it.endPage }?.nameArabic
+    }
   }
 
   Box(modifier = modifier.fillMaxSize()) {
@@ -322,6 +327,8 @@ fun PrayerHomeScreen(
       onTogglePersistentCountdown = prayerViewModel::setPersistentCountdownEnabled,
       onSelectPreAdhanMinutes = prayerViewModel::setAdhanPreAlertMinutes,
       onChangeVolumePercent = prayerViewModel::setAdhanVolumePercent,
+      onSelectAudioChannel = prayerViewModel::setAdhanAudioChannel,
+      onToggleMinVolumeGuard = prayerViewModel::setAdhanMinVolumeGuardEnabled,
       onToggleVibrate = prayerViewModel::setAdhanVibrateEnabled,
       onToggleShortAlertOnly = prayerViewModel::setAdhanShortAlertOnly,
       onSelectBackground = prayerViewModel::setAdhanBackground,
@@ -361,6 +368,7 @@ fun PrayerHomeScreen(
         prayerType = targetPrayer,
         currentConfig = uiState.adhanSettings.configFor(targetPrayer),
         isTestPlaying = uiState.isTestAdhanPlaying,
+        audioChannel = uiState.adhanSettings.audioChannel,
         muezzinNotes = uiState.muezzinNotes,
         recording404Counts = uiState.muezzin404Counts,
         onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,

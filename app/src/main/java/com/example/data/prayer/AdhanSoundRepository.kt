@@ -150,7 +150,7 @@ object KiwifuAdhanParser {
         'ة' -> 'ه'
         'ؤ' -> 'و'
         'ئ' -> 'ي'
-        '_', '-' -> ' '
+        '_', '-', '–', '—' -> ' '
         else -> ch
       }
       sb.append(mapped)
@@ -626,8 +626,12 @@ object KiwifuAdhanParser {
     if (cleanArTokens.isEmpty() && cleanEnTokens.isEmpty()) return 3
 
     val normArName = normalizeArabicMuezzinName(group.arabicName)
+    val normPlaceAr = group.placeDetailAr?.let { normalizeArabicForSearch(it) }.orEmpty()
+    val normCombinedAr = listOf(normArName, normPlaceAr)
+      .filter { it.isNotBlank() }
+      .joinToString(" ")
     val normEnName = normalizeEnglishMuezzinName(group.englishName)
-    val arWords = normArName.split(' ').filter { it.isNotBlank() }
+    val arWords = normCombinedAr.split(' ').filter { it.isNotBlank() }
     val enWords = normEnName.split(' ').filter { it.isNotBlank() }
 
     val cleanedArQuery = cleanArTokens.joinToString(" ")
@@ -647,7 +651,7 @@ object KiwifuAdhanParser {
       return 1
     }
 
-    // Check Arabic tokens against Arabic name first, or English tokens against English name
+    // Check Arabic tokens against Arabic name + place first, or English tokens against English name
     val arMatchesWordPrefix = cleanArTokens.isNotEmpty() && arWords.isNotEmpty() &&
       cleanArTokens.all { q -> arWords.any { w -> w.startsWith(q) } }
     val enMatchesWordPrefix = cleanEnTokens.isNotEmpty() && enWords.isNotEmpty() &&
@@ -656,8 +660,8 @@ object KiwifuAdhanParser {
       return 2
     }
 
-    val arMatchesSubstring = cleanArTokens.isNotEmpty() && normArName.isNotEmpty() &&
-      cleanArTokens.all { q -> normArName.contains(q) }
+    val arMatchesSubstring = cleanArTokens.isNotEmpty() && normCombinedAr.isNotEmpty() &&
+      cleanArTokens.all { q -> normCombinedAr.contains(q) }
     val enMatchesSubstring = cleanEnTokens.isNotEmpty() && normEnName.isNotEmpty() &&
       cleanEnTokens.all { q -> normEnName.contains(q) }
     if (arMatchesSubstring || enMatchesSubstring) {
@@ -698,6 +702,88 @@ class AdhanSoundRepository(private val context: Context) {
     const val CUSTOM_ADHAN_ID_PREFIX = "usr_"
     const val CUSTOM_GROUP_ID_PREFIX = "usr_grp_"
     const val MAX_CUSTOM_ADHAN_BYTES = 15L * 1024L * 1024L
+
+    const val CURATED_MUSTAFA_RAST_GROUP_ID = "curated_mustafa_ismail_rast"
+    const val CURATED_MUSTAFA_RAST_RECORDING_ID = "curated_rec_mustafa_ismail_rast"
+    const val CURATED_MUSTAFA_RAST_NAME_AR = "الشيخ مصطفى إسماعيل – مقام الراست"
+    const val CURATED_MUSTAFA_RAST_NOTE_AR = "مقام الراست"
+    const val CURATED_MUSTAFA_RAST_FILE_NAME = "mustafa_ismail_rast.m4a"
+    const val CURATED_MUSTAFA_RAST_URL =
+      "https://raw.githubusercontent.com/zakariyamhamad971-glitch/quran-mushafs/main/mustafa_ismail_rast.m4a"
+    const val CURATED_MUSTAFA_RAST_ESTIMATED_BYTES = 4_823_450L
+    const val MIN_CURATED_M4A_BYTES = 1_000_000L
+
+    fun isCuratedM4aRecording(muezzinId: String, fileName: String? = null): Boolean {
+      return muezzinId == CURATED_MUSTAFA_RAST_RECORDING_ID ||
+        fileName?.endsWith(".m4a", ignoreCase = true) == true
+    }
+
+    fun buildCuratedMustafaRastGroup(): MuezzinGroup {
+      val rec = AdhanRecordingItem(
+        id = CURATED_MUSTAFA_RAST_RECORDING_ID,
+        fileName = CURATED_MUSTAFA_RAST_FILE_NAME,
+        arabicTitle = "أذان بمقام الراست",
+        recordingNumber = 1,
+        isFajr = false,
+        isHq = true,
+        countryAr = "مصر",
+        placeDetailAr = CURATED_MUSTAFA_RAST_NOTE_AR,
+        sizeBytes = CURATED_MUSTAFA_RAST_ESTIMATED_BYTES,
+        primaryUrl = CURATED_MUSTAFA_RAST_URL,
+        fallbackUrl = CURATED_MUSTAFA_RAST_URL,
+      )
+      return MuezzinGroup(
+        id = CURATED_MUSTAFA_RAST_GROUP_ID,
+        arabicName = CURATED_MUSTAFA_RAST_NAME_AR,
+        englishName = "Mustafa Ismail Maqam Rast",
+        countryAr = "مصر",
+        placeDetailAr = CURATED_MUSTAFA_RAST_NOTE_AR,
+        hasFajr = false,
+        hasNonFajr = true,
+        recordings = listOf(rec),
+      )
+    }
+
+    fun prependCuratedGroups(groups: List<MuezzinGroup>): List<MuezzinGroup> {
+      val curated = buildCuratedMustafaRastGroup()
+      val remaining = groups.filterNot { it.id == curated.id }
+      return listOf(curated) + remaining
+    }
+
+    fun validateDownloadedAudioFile(file: File, isM4a: Boolean): String? {
+      if (!file.exists()) return "ملف الصوت غير موجود"
+      val size = file.length()
+      if (isM4a) {
+        if (size <= MIN_CURATED_M4A_BYTES) {
+          return "حجم ملف الأذان (.m4a) غير مكتمل"
+        }
+        val header = ByteArray(8)
+        val readCount = runCatching {
+          file.inputStream().use { input ->
+            var total = 0
+            while (total < header.size) {
+              val n = input.read(header, total, header.size - total)
+              if (n <= 0) break
+              total += n
+            }
+            total
+          }
+        }.getOrDefault(0)
+        val hasFtyp = readCount >= 8 &&
+          header[4] == 'f'.code.toByte() &&
+          header[5] == 't'.code.toByte() &&
+          header[6] == 'y'.code.toByte() &&
+          header[7] == 'p'.code.toByte()
+        if (!hasFtyp) {
+          return "الملف المحمّل ليس بصيغة M4A صالحة"
+        }
+        return null
+      }
+      if (size < 4096L) {
+        return "حجم ملف الصوت غير مكتمل"
+      }
+      return null
+    }
   }
 
   private fun muezzinsDir(): File {
@@ -728,7 +814,7 @@ class AdhanSoundRepository(private val context: Context) {
       val cacheFile = listingCacheFile()
       val cachedFiles = if (!forceRefresh) readCachedListing() else emptyList()
       if (cachedFiles.isNotEmpty() && !isCacheStale(cacheFile)) {
-        val groups = KiwifuAdhanParser.parseListingToGroups(cachedFiles)
+        val groups = prependCuratedGroups(KiwifuAdhanParser.parseListingToGroups(cachedFiles))
         return@withContext MuezzinCatalogSnapshot(
           groups = groups,
           countries = extractOrderedCountries(groups),
@@ -740,7 +826,7 @@ class AdhanSoundRepository(private val context: Context) {
       val fetched = runCatching { fetchKiwifuFileListing() }.getOrElse { emptyList() }
       if (fetched.isNotEmpty()) {
         writeCachedListing(fetched)
-        val groups = KiwifuAdhanParser.parseListingToGroups(fetched)
+        val groups = prependCuratedGroups(KiwifuAdhanParser.parseListingToGroups(fetched))
         return@withContext MuezzinCatalogSnapshot(
           groups = groups,
           countries = extractOrderedCountries(groups),
@@ -751,7 +837,7 @@ class AdhanSoundRepository(private val context: Context) {
 
       val staleCached = if (cachedFiles.isNotEmpty()) cachedFiles else readCachedListing()
       if (staleCached.isNotEmpty()) {
-        val groups = KiwifuAdhanParser.parseListingToGroups(staleCached)
+        val groups = prependCuratedGroups(KiwifuAdhanParser.parseListingToGroups(staleCached))
         return@withContext MuezzinCatalogSnapshot(
           groups = groups,
           countries = extractOrderedCountries(groups),
@@ -761,15 +847,16 @@ class AdhanSoundRepository(private val context: Context) {
       }
 
       val offlineFiles = readDownloadedOfflineFiles()
-      val offlineGroups = KiwifuAdhanParser.parseListingToGroups(offlineFiles)
+      val offlineParsed = KiwifuAdhanParser.parseListingToGroups(offlineFiles)
+      val offlineGroups = prependCuratedGroups(offlineParsed)
       MuezzinCatalogSnapshot(
         groups = offlineGroups,
         countries = extractOrderedCountries(offlineGroups),
         isFromCache = true,
-        loadError = if (offlineGroups.isEmpty()) {
+        loadError = if (offlineParsed.isEmpty() && !isMuezzinDownloaded(CURATED_MUSTAFA_RAST_RECORDING_ID)) {
           "تعذر الاتصال بمستودع Kiwifu/adhan-mp3. تحقق من الشبكة واضغط تحديث."
         } else {
-          "تعذر الاتصال بالإنترنت، تم عرض الملفات المحمّلة محلياً فقط."
+          "تعذر الاتصال بالإنترنت، تم عرض الملفات المحفوظة وإدخال مقام الراست."
         },
       )
     }
@@ -1301,6 +1388,9 @@ class AdhanSoundRepository(private val context: Context) {
         return getCustomAdhanAudioFile(customMatch.fileName)
       }
     }
+    if (muezzinId == CURATED_MUSTAFA_RAST_RECORDING_ID) {
+      return File(muezzinsDir(), "$CURATED_MUSTAFA_RAST_RECORDING_ID.m4a")
+    }
     val safeId = muezzinId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
     return File(muezzinsDir(), "$safeId.mp3")
   }
@@ -1309,6 +1399,8 @@ class AdhanSoundRepository(private val context: Context) {
     val file = getLocalMuezzinAudioFile(muezzinId)
     return if (muezzinId.startsWith(CUSTOM_ADHAN_ID_PREFIX)) {
       file.exists() && file.length() > 0L
+    } else if (isCuratedM4aRecording(muezzinId, file.name)) {
+      validateDownloadedAudioFile(file, isM4a = true) == null
     } else {
       file.exists() && file.length() > 4096L
     }
@@ -1320,8 +1412,10 @@ class AdhanSoundRepository(private val context: Context) {
   ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
       val dest = getLocalMuezzinAudioFile(recording.id)
-      if (dest.exists() && dest.length() > 4096L &&
-        (recording.sizeBytes <= 0L || dest.length() >= recording.sizeBytes)
+      val isM4a = isCuratedM4aRecording(recording.id, recording.fileName)
+      if (dest.exists() &&
+        validateDownloadedAudioFile(dest, isM4a = isM4a) == null &&
+        (isM4a || recording.sizeBytes <= 0L || dest.length() >= recording.sizeBytes)
       ) {
         recordDownloadedMeta(recording)
         onProgress(dest.length(), dest.length())
@@ -1337,15 +1431,16 @@ class AdhanSoundRepository(private val context: Context) {
           executeResumableDownload(
             url = url,
             partFile = partFile,
-            expectedTotal = recording.sizeBytes,
+            expectedTotal = if (isM4a) 0L else recording.sizeBytes,
             onProgress = onProgress,
           )
+          val validationError = validateDownloadedAudioFile(partFile, isM4a = isM4a)
+          if (validationError != null) {
+            partFile.delete()
+            error(validationError)
+          }
         }
         if (attempt.isSuccess) {
-          if (partFile.length() < 4096L) {
-            partFile.delete()
-            error("حجم ملف الصوت غير مكتمل")
-          }
           if (dest.exists()) dest.delete()
           check(partFile.renameTo(dest)) { "تعذر حفظ ملف الأذان" }
           recordDownloadedMeta(recording)
@@ -1375,6 +1470,16 @@ class AdhanSoundRepository(private val context: Context) {
     }
 
     QuranApiClient.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+      if (resp.code == 416 && shouldResume) {
+        partFile.delete()
+        executeResumableDownload(
+          url = url,
+          partFile = partFile,
+          expectedTotal = expectedTotal,
+          onProgress = onProgress,
+        )
+        return
+      }
       if (!resp.isSuccessful && resp.code != 206) {
         error("فشل التنزيل (${resp.code})")
       }
@@ -1458,7 +1563,13 @@ class AdhanSoundRepository(private val context: Context) {
       // 2) Configured recording local file
       if (!config.muezzinId.isNullOrBlank()) {
         val localFile = getLocalMuezzinAudioFile(config.muezzinId)
-        if (localFile.exists() && localFile.length() > 4096L) {
+        val isM4a = isCuratedM4aRecording(config.muezzinId, localFile.name)
+        val isLocalValid = if (isM4a) {
+          validateDownloadedAudioFile(localFile, isM4a = true) == null
+        } else {
+          localFile.exists() && localFile.length() > 4096L
+        }
+        if (isLocalValid) {
           return Uri.fromFile(localFile)
         }
       }

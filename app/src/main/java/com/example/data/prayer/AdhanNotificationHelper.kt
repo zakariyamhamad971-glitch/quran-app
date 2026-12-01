@@ -132,17 +132,17 @@ object AdhanNotificationHelper {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    val startPrayerPi = actionBroadcastIntent(
+    val volumeUpPi = actionBroadcastIntent(
       context = context,
-      action = AdhanNotificationActionReceiver.ACTION_START_PRAYER,
-      requestCode = 9102,
+      action = AdhanNotificationActionReceiver.ACTION_VOLUME_UP,
+      requestCode = 9105,
       prayerKey = prayerType.key,
       dateKey = dateKey,
     )
-    val markPrayedPi = actionBroadcastIntent(
+    val volumeDownPi = actionBroadcastIntent(
       context = context,
-      action = AdhanNotificationActionReceiver.ACTION_MARK_PRAYED,
-      requestCode = 9103,
+      action = AdhanNotificationActionReceiver.ACTION_VOLUME_DOWN,
+      requestCode = 9106,
       prayerKey = prayerType.key,
       dateKey = dateKey,
     )
@@ -180,8 +180,8 @@ object AdhanNotificationHelper {
       .setOngoing(true)
       .setAutoCancel(false)
       .setContentIntent(fullScreenPi)
-      .addAction(0, "بدء الصلاة", startPrayerPi)
-      .addAction(0, "انتهيت من الصلاة", markPrayedPi)
+      .addAction(0, "رفع الصوت", volumeUpPi)
+      .addAction(0, "خفض الصوت", volumeDownPi)
       .addAction(0, "إغلاق", dismissPi)
 
     if (!isTest) {
@@ -497,6 +497,20 @@ object AdhanNotificationHelper {
       fullScreenIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+    val volumeUpPi = actionBroadcastIntent(
+      context = context,
+      action = AdhanNotificationActionReceiver.ACTION_VOLUME_UP,
+      requestCode = 9115,
+      prayerKey = prayerType.key,
+      dateKey = dateKey,
+    )
+    val volumeDownPi = actionBroadcastIntent(
+      context = context,
+      action = AdhanNotificationActionReceiver.ACTION_VOLUME_DOWN,
+      requestCode = 9116,
+      prayerKey = prayerType.key,
+      dateKey = dateKey,
+    )
     val dismissPi = actionBroadcastIntent(
       context = context,
       action = AdhanNotificationActionReceiver.ACTION_DISMISS,
@@ -528,6 +542,8 @@ object AdhanNotificationHelper {
       .setAutoCancel(true)
       .setContentIntent(fullScreenPi)
       .setFullScreenIntent(fullScreenPi, true)
+      .addAction(0, "رفع الصوت", volumeUpPi)
+      .addAction(0, "خفض الصوت", volumeDownPi)
       .addAction(0, "إغلاق", dismissPi)
       .build()
   }

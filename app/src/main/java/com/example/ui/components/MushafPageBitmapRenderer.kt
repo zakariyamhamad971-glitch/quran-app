@@ -51,6 +51,7 @@ data class PageRenderSpec(
   val pdfFileKey: String? = null,
   val globalIntroFontSp: Float? = null,
   val globalBodyFontSp: Float? = null,
+  val hideHeaderMetadata: Boolean = false,
 ) {
   val isValid: Boolean
     get() = widthPx > 32 && heightPx > 32 && density > 0f
@@ -78,6 +79,7 @@ data class PageBitmapKey(
   val layoutVersion: Int = com.example.data.quran.QuranRepository.LAYOUT_CACHE_VERSION,
   val isPreview: Boolean = false,
   val usesTagFallbackTajweed: Boolean = false,
+  val hideHeaderMetadata: Boolean = false,
 )
 
 data class TextBodyLayoutMetrics(
@@ -485,6 +487,7 @@ class MushafPageBitmapRenderer(
       globalBodyFontSpBits = if (spec.isPdfMode) 0 else (spec.globalBodyFontSp?.toRawBits() ?: 0),
       isPreview = isPreview,
       usesTagFallbackTajweed = usesTagFallbackTajweed,
+      hideHeaderMetadata = spec.isPdfMode && spec.hideHeaderMetadata,
     )
 
   private fun ensureCacheCapacityFor(spec: PageRenderSpec) {
@@ -535,10 +538,14 @@ class MushafPageBitmapRenderer(
       typeface = amiriNormal
       textSize = sp(11f * 0.60f)
     }.fontMetrics
-    val topHeaderHeight = maxOf(
-      (titleFm.descent - titleFm.ascent) + dp(2f),
-      (pillFm.descent - pillFm.ascent) + dp(4f),
-    )
+    val topHeaderHeight = if (spec.isPdfMode && spec.hideHeaderMetadata) {
+      0f
+    } else {
+      maxOf(
+        (titleFm.descent - titleFm.ascent) + dp(2f),
+        (pillFm.descent - pillFm.ascent) + dp(4f),
+      )
+    }
 
     val footerBadgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
       typeface = amiriBold
@@ -559,7 +566,7 @@ class MushafPageBitmapRenderer(
 
     val contentLeft = padH
     val contentRight = w - padH
-    val bodyTop = contentTop + topHeaderHeight + dp(1f)
+    val bodyTop = if (topHeaderHeight > 0f) contentTop + topHeaderHeight + dp(1f) else contentTop
     val bodyBottom = footerTop - dp(2f)
     val bodyLeftPx = ceil(contentLeft.toDouble()).toInt().coerceIn(0, w - 1)
     val bodyRightPx = kotlin.math.floor(contentRight.toDouble()).toInt().coerceIn(bodyLeftPx + 1, w)
@@ -875,9 +882,16 @@ class MushafPageBitmapRenderer(
     val contentWidth = (contentRight - contentLeft).coerceAtLeast(1f)
 
     // 3. Top Header Row (Surah Name on RTL-right, Juz/Hizb Pill on RTL-left)
-    val surahHeaderNames = surahIds.mapNotNull { surahsById[it]?.nameArabic }.joinToString(" • ")
-    val headerTitle = if (surahHeaderNames.isNotBlank()) "سورة $surahHeaderNames" else ""
-    val juzHizbText = if (pageNumber in 1..604) {
+    val hideTopHeader = isPdfMode && spec.hideHeaderMetadata
+    val surahHeaderNames = if (hideTopHeader) {
+      ""
+    } else {
+      surahIds.mapNotNull { surahsById[it]?.nameArabic }.joinToString(" • ")
+    }
+    val headerTitle = if (!hideTopHeader && surahHeaderNames.isNotBlank()) "سورة $surahHeaderNames" else ""
+    val juzHizbText = if (hideTopHeader) {
+      ""
+    } else if (pageNumber in 1..604) {
       com.example.data.quran.QuranQuartersCatalog.getHeaderQuarterText(pageNumber)
     } else if (juzNumber != null && hizbNumber != null && juzNumber > 0 && hizbNumber > 0) {
       "الجزء ${toArabicIndicDigits(juzNumber)}، الحزب ${toArabicIndicDigits(hizbNumber)}"
@@ -885,92 +899,97 @@ class MushafPageBitmapRenderer(
       ""
     }
 
-    val baseTitleSp = 13f * 0.60f // 40% smaller: 7.8sp
-    val basePillSp = 11f * 0.60f  // 40% smaller: 6.6sp
-    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      typeface = amiriNormal
-      textSize = sp(baseTitleSp)
-      color = headerTintInt
-    }
-    val pillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      typeface = amiriNormal
-      textSize = sp(basePillSp)
-      color = mutedInkInt
-    }
+    val topHeaderHeight: Float
+    if (hideTopHeader) {
+      topHeaderHeight = 0f
+    } else {
+      val baseTitleSp = 13f * 0.60f // 40% smaller: 7.8sp
+      val basePillSp = 11f * 0.60f  // 40% smaller: 6.6sp
+      val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = amiriNormal
+        textSize = sp(baseTitleSp)
+        color = headerTintInt
+      }
+      val pillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = amiriNormal
+        textSize = sp(basePillSp)
+        color = mutedInkInt
+      }
 
-    val pillLeft = contentLeft + dp(4f)
-    val titleRight = contentRight - dp(4f)
-    val availableHeaderW = (titleRight - pillLeft).coerceAtLeast(1f)
-    val minSafeGap = dp(8f)
-    var pillPadH = dp(6f)
-    val pillPadV = dp(1f)
+      val pillLeft = contentLeft + dp(4f)
+      val titleRight = contentRight - dp(4f)
+      val availableHeaderW = (titleRight - pillLeft).coerceAtLeast(1f)
+      val minSafeGap = dp(8f)
+      var pillPadH = dp(6f)
+      val pillPadV = dp(1f)
 
-    var pillTextW = if (juzHizbText.isNotEmpty()) pillPaint.measureText(juzHizbText) else 0f
-    var headerTitleW = if (headerTitle.isNotEmpty()) titlePaint.measureText(headerTitle) else 0f
-    var pillW = if (juzHizbText.isNotEmpty()) pillTextW + pillPadH * 2f else 0f
+      var pillTextW = if (juzHizbText.isNotEmpty()) pillPaint.measureText(juzHizbText) else 0f
+      var headerTitleW = if (headerTitle.isNotEmpty()) titlePaint.measureText(headerTitle) else 0f
+      var pillW = if (juzHizbText.isNotEmpty()) pillTextW + pillPadH * 2f else 0f
 
-    if (headerTitle.isNotEmpty() && juzHizbText.isNotEmpty() && (pillW + minSafeGap + headerTitleW) > availableHeaderW) {
-      val minReadablePx = dp(4.5f)
-      val scale = ((availableHeaderW - minSafeGap - pillPadH * 2f) / (pillTextW + headerTitleW))
-        .coerceIn(0.45f, 0.96f)
-      titlePaint.textSize = (sp(baseTitleSp) * scale).coerceAtLeast(minReadablePx)
-      pillPaint.textSize = (sp(basePillSp) * scale).coerceAtLeast(minReadablePx * 0.85f)
-      pillPadH = (dp(6f) * scale).coerceAtLeast(dp(3.5f))
-      pillTextW = pillPaint.measureText(juzHizbText)
-      headerTitleW = titlePaint.measureText(headerTitle)
-      pillW = pillTextW + pillPadH * 2f
-
-      while ((pillW + minSafeGap + headerTitleW) > availableHeaderW && titlePaint.textSize > minReadablePx) {
-        titlePaint.textSize = (titlePaint.textSize * 0.94f).coerceAtLeast(minReadablePx)
-        pillPaint.textSize = (pillPaint.textSize * 0.94f).coerceAtLeast(minReadablePx * 0.85f)
+      if (headerTitle.isNotEmpty() && juzHizbText.isNotEmpty() && (pillW + minSafeGap + headerTitleW) > availableHeaderW) {
+        val minReadablePx = dp(4.5f)
+        val scale = ((availableHeaderW - minSafeGap - pillPadH * 2f) / (pillTextW + headerTitleW))
+          .coerceIn(0.45f, 0.96f)
+        titlePaint.textSize = (sp(baseTitleSp) * scale).coerceAtLeast(minReadablePx)
+        pillPaint.textSize = (sp(basePillSp) * scale).coerceAtLeast(minReadablePx * 0.85f)
+        pillPadH = (dp(6f) * scale).coerceAtLeast(dp(3.5f))
         pillTextW = pillPaint.measureText(juzHizbText)
         headerTitleW = titlePaint.measureText(headerTitle)
         pillW = pillTextW + pillPadH * 2f
+
+        while ((pillW + minSafeGap + headerTitleW) > availableHeaderW && titlePaint.textSize > minReadablePx) {
+          titlePaint.textSize = (titlePaint.textSize * 0.94f).coerceAtLeast(minReadablePx)
+          pillPaint.textSize = (pillPaint.textSize * 0.94f).coerceAtLeast(minReadablePx * 0.85f)
+          pillTextW = pillPaint.measureText(juzHizbText)
+          headerTitleW = titlePaint.measureText(headerTitle)
+          pillW = pillTextW + pillPadH * 2f
+        }
       }
-    }
 
-    val titleFm = titlePaint.fontMetrics
-    val pillFm = pillPaint.fontMetrics
-    val topHeaderHeight = maxOf(
-      (titleFm.descent - titleFm.ascent) + dp(2f),
-      (pillFm.descent - pillFm.ascent) + dp(4f),
-    )
-
-    if (juzHizbText.isNotEmpty()) {
-      val pillTextH = pillFm.descent - pillFm.ascent
-      val pillH = pillTextH + pillPadV * 2f
-      val pillTop = contentTop + (topHeaderHeight - pillH) * 0.5f
-      fillPaint.color = withAlpha(goldInt, if (effectiveDark) 0.14f else 0.11f)
-      canvas.drawRoundRect(
-        RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH),
-        dp(10f),
-        dp(10f),
-        fillPaint,
+      val titleFm = titlePaint.fontMetrics
+      val pillFm = pillPaint.fontMetrics
+      topHeaderHeight = maxOf(
+        (titleFm.descent - titleFm.ascent) + dp(2f),
+        (pillFm.descent - pillFm.ascent) + dp(4f),
       )
-      canvas.drawText(
-        juzHizbText,
-        pillLeft + pillPadH,
-        pillTop + pillPadV - pillFm.ascent,
-        pillPaint,
-      )
-    }
 
-    if (headerTitle.isNotEmpty()) {
-      val reservedPill = if (juzHizbText.isNotEmpty()) pillW + minSafeGap else 0f
-      val maxAllowedTitleW = (availableHeaderW - reservedPill).coerceAtLeast(0f)
-      val drawTitle = if (headerTitleW <= maxAllowedTitleW) {
-        headerTitle
-      } else {
-        android.text.TextUtils.ellipsize(
-          headerTitle,
-          titlePaint,
-          maxAllowedTitleW,
-          android.text.TextUtils.TruncateAt.END,
-        ).toString()
+      if (juzHizbText.isNotEmpty()) {
+        val pillTextH = pillFm.descent - pillFm.ascent
+        val pillH = pillTextH + pillPadV * 2f
+        val pillTop = contentTop + (topHeaderHeight - pillH) * 0.5f
+        fillPaint.color = withAlpha(goldInt, if (effectiveDark) 0.14f else 0.11f)
+        canvas.drawRoundRect(
+          RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH),
+          dp(10f),
+          dp(10f),
+          fillPaint,
+        )
+        canvas.drawText(
+          juzHizbText,
+          pillLeft + pillPadH,
+          pillTop + pillPadV - pillFm.ascent,
+          pillPaint,
+        )
       }
-      val drawTitleW = titlePaint.measureText(drawTitle)
-      val titleBaseline = contentTop + (topHeaderHeight - (titleFm.descent - titleFm.ascent)) * 0.5f - titleFm.ascent
-      canvas.drawText(drawTitle, titleRight - drawTitleW, titleBaseline, titlePaint)
+
+      if (headerTitle.isNotEmpty()) {
+        val reservedPill = if (juzHizbText.isNotEmpty()) pillW + minSafeGap else 0f
+        val maxAllowedTitleW = (availableHeaderW - reservedPill).coerceAtLeast(0f)
+        val drawTitle = if (headerTitleW <= maxAllowedTitleW) {
+          headerTitle
+        } else {
+          android.text.TextUtils.ellipsize(
+            headerTitle,
+            titlePaint,
+            maxAllowedTitleW,
+            android.text.TextUtils.TruncateAt.END,
+          ).toString()
+        }
+        val drawTitleW = titlePaint.measureText(drawTitle)
+        val titleBaseline = contentTop + (topHeaderHeight - (titleFm.descent - titleFm.ascent)) * 0.5f - titleFm.ascent
+        canvas.drawText(drawTitle, titleRight - drawTitleW, titleBaseline, titlePaint)
+      }
     }
 
     // 4. Compact Bottom Footer Row (~0.5 cm total bottom band: scaled Page Number Pill + RTL-left hint (text mode only) + clear RTL-right Bookmark corner)
@@ -1062,7 +1081,7 @@ class MushafPageBitmapRenderer(
       }
     }
 
-    val bodyTop = contentTop + topHeaderHeight + dp(1f)
+    val bodyTop = if (topHeaderHeight > 0f) contentTop + topHeaderHeight + dp(1f) else contentTop
     val bodyBottom = footerTop - dp(2f)
     return CardChromeMetrics(
       w = w,

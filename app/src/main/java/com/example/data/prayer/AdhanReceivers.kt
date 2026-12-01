@@ -3,6 +3,7 @@ package com.example.data.prayer
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import com.example.StartupStabilityManager
 import com.example.data.prefs.ReaderPreferences
 import kotlinx.coroutines.CancellationException
@@ -42,6 +43,8 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
                 volumePercent = persisted.adhanSettings.adhanVolumePercent,
                 vibrateEnabled = persisted.adhanSettings.vibrateOnAdhan,
                 shortAlertOnly = persisted.adhanSettings.shortAlertOnly,
+                audioChannel = persisted.adhanSettings.audioChannel,
+                minVolumeGuardEnabled = persisted.adhanSettings.minVolumeGuardEnabled,
               )
             }
           }
@@ -83,6 +86,8 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
                 iqamaConfig = iqamaCfg,
                 volumePercent = persisted.adhanSettings.adhanVolumePercent,
                 vibrateEnabled = persisted.adhanSettings.vibrateOnAdhan,
+                audioChannel = persisted.adhanSettings.audioChannel,
+                minVolumeGuardEnabled = persisted.adhanSettings.minVolumeGuardEnabled,
               )
             }
           }
@@ -158,6 +163,21 @@ class AdhanNotificationActionReceiver : BroadcastReceiver() {
 
     CoroutineScope(Dispatchers.IO).launch {
       try {
+        if (action == ACTION_VOLUME_UP || action == ACTION_VOLUME_DOWN) {
+          val persisted = ReaderPreferences(appCtx).readPrayerPreferencesOnce()
+          val direction = if (action == ACTION_VOLUME_UP) {
+            AudioManager.ADJUST_RAISE
+          } else {
+            AudioManager.ADJUST_LOWER
+          }
+          AdhanVolumeController.adjustStreamVolume(
+            context = appCtx,
+            channel = persisted.adhanSettings.audioChannel,
+            direction = direction,
+            showUi = true,
+          )
+          return@launch
+        }
         val prayerKey = intent.getStringExtra(AdhanNotificationHelper.EXTRA_PRAYER_KEY).orEmpty()
         val dateKey = intent.getStringExtra(AdhanNotificationHelper.EXTRA_DATE_KEY).orEmpty()
         if (action == ACTION_MARK_PRAYED && prayerKey.isNotBlank() && dateKey.isNotBlank()) {
@@ -178,5 +198,7 @@ class AdhanNotificationActionReceiver : BroadcastReceiver() {
     const val ACTION_START_PRAYER = "com.example.data.prayer.NOTIF_START_PRAYER"
     const val ACTION_MARK_PRAYED = "com.example.data.prayer.NOTIF_MARK_PRAYED"
     const val ACTION_DISMISS = "com.example.data.prayer.NOTIF_DISMISS"
+    const val ACTION_VOLUME_UP = "com.example.data.prayer.NOTIF_VOLUME_UP"
+    const val ACTION_VOLUME_DOWN = "com.example.data.prayer.NOTIF_VOLUME_DOWN"
   }
 }

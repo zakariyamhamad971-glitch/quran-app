@@ -2,13 +2,6 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,10 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Public
@@ -62,14 +53,12 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -87,30 +76,32 @@ import com.example.data.quran.MushafRegistry
 import com.example.ui.theme.AmiriFontFamily
 import java.util.Locale
 
-internal data class PdfMushafsDisplayGroups(
-  val primaryEntries: List<PdfMushafEntry>,
-  val variantsByParentId: Map<String, List<PdfMushafEntry>>,
+internal data class PdfMushafsFlatSections(
+  val legacyEntries: List<PdfMushafEntry>,
+  val tayyibahEntries: List<PdfMushafEntry>,
   val combinedEntries: List<PdfMushafEntry>,
-)
+) {
+  val totalCount: Int
+    get() = legacyEntries.size + tayyibahEntries.size + combinedEntries.size
+}
 
-internal fun groupPdfMushafsForDisplay(entries: List<PdfMushafEntry>): PdfMushafsDisplayGroups {
+internal fun partitionPdfMushafsFlat(entries: List<PdfMushafEntry>): PdfMushafsFlatSections {
   val sorted = entries.sortedBy { it.order }
-  val combinedEntries = sorted.filter { it.isCombined }
-  val primaryEntries = sorted.filter { !it.isCombined && (!it.isVariant || it.parentIds.isEmpty()) }
-  val variantsByParentId = LinkedHashMap<String, MutableList<PdfMushafEntry>>()
+  val legacy = ArrayList<PdfMushafEntry>(sorted.size)
+  val tayyibah = ArrayList<PdfMushafEntry>()
+  val combined = ArrayList<PdfMushafEntry>()
   for (entry in sorted) {
-    if (!entry.isVariant) continue
-    for (rawParentId in entry.parentIds) {
-      val normParent = ColorsGuideParser.normalizeId(rawParentId)
-      if (normParent.isNotEmpty()) {
-        variantsByParentId.getOrPut(normParent) { ArrayList() }.add(entry)
-      }
+    val numericId = entry.id.trim().toIntOrNull()
+    when {
+      entry.isCombined || (numericId != null && numericId in 27..30) -> combined.add(entry)
+      entry.isVariant || (numericId != null && numericId in 21..26) -> tayyibah.add(entry)
+      else -> legacy.add(entry)
     }
   }
-  return PdfMushafsDisplayGroups(
-    primaryEntries = primaryEntries,
-    variantsByParentId = variantsByParentId,
-    combinedEntries = combinedEntries,
+  return PdfMushafsFlatSections(
+    legacyEntries = legacy,
+    tayyibahEntries = tayyibah,
+    combinedEntries = combined,
   )
 }
 
@@ -142,22 +133,9 @@ fun MushafsManagerScreen(
 ) {
   BackHandler(onBack = onClose)
   var deleteWarningMessage by remember { mutableStateOf<String?>(null) }
-  val displayGroups = remember(pdfMushafs) { groupPdfMushafsForDisplay(pdfMushafs) }
-  val expandedParentIds = remember { mutableStateMapOf<String, Boolean>() }
+  val flatSections = remember(pdfMushafs) { partitionPdfMushafsFlat(pdfMushafs) }
   val normalizedActivePdfId = remember(activePdfMushafId) {
     ColorsGuideParser.normalizeId(activePdfMushafId)
-  }
-
-  LaunchedEffect(displayGroups, normalizedActivePdfId, activeMushafIsPdf) {
-    if (activeMushafIsPdf && normalizedActivePdfId.isNotEmpty()) {
-      for ((parentId, variants) in displayGroups.variantsByParentId) {
-        if (variants.any { ColorsGuideParser.normalizeId(it.id) == normalizedActivePdfId }) {
-          if (expandedParentIds[parentId] == null) {
-            expandedParentIds[parentId] = true
-          }
-        }
-      }
-    }
   }
 
   if (deleteWarningMessage != null) {
@@ -374,7 +352,7 @@ fun MushafsManagerScreen(
             }
           } else {
             items(
-              items = displayGroups.primaryEntries,
+              items = flatSections.legacyEntries,
               key = { "pdf_${it.id}" },
               contentType = { "pdf_mushaf_card" },
             ) { entry ->
@@ -383,27 +361,49 @@ fun MushafsManagerScreen(
               val isOffline = offlinePdfIds.contains(entry.id)
               val hasLocalOrCachedFile = isOffline || localOrCachedPdfIds.contains(entry.id)
               val transferState = pdfTransferStates[entry.id] ?: PdfMushafTransferState(mushafId = entry.id)
-              val variants = displayGroups.variantsByParentId[normEntryId].orEmpty()
-              val isVariantsExpanded = expandedParentIds[normEntryId] == true
 
-              Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
+              PdfMushafWideCard(
+                entry = entry,
+                isActive = isActive,
+                isOfflineDownloaded = isOffline,
+                hasLocalOrCachedFile = hasLocalOrCachedFile,
+                transferState = transferState,
+                preferTitleArPrimary = false,
+                onLoadThumbnail = onLoadThumbnail,
+                onSelect = { onSelectPdfMushaf(entry) },
+                onDownload = { onDownloadPdfMushaf(entry) },
+                onCancel = { onCancelPdfTransfer(entry.id) },
+                onDelete = { onDeletePdfMushaf(entry) },
+                onForceUpdate = { onForceUpdatePdfMushaf(entry) },
+              )
+            }
+
+            if (flatSections.tayyibahEntries.isNotEmpty()) {
+              item(key = "section_tayyibah_mushafs", contentType = "section_divider") {
+                PdfMushafsSectionDivider(
+                  title = "من طيبة النشر",
+                  testTag = "section_tayyibah_mushafs",
+                )
+              }
+
+              items(
+                items = flatSections.tayyibahEntries,
+                key = { "pdf_tayyibah_${it.id}" },
+                contentType = { "pdf_mushaf_card" },
+              ) { entry ->
+                val normEntryId = ColorsGuideParser.normalizeId(entry.id)
+                val isActive = activeMushafIsPdf && normalizedActivePdfId == normEntryId
+                val isOffline = offlinePdfIds.contains(entry.id)
+                val hasLocalOrCachedFile = isOffline || localOrCachedPdfIds.contains(entry.id)
+                val transferState = pdfTransferStates[entry.id] ?: PdfMushafTransferState(mushafId = entry.id)
+
                 PdfMushafWideCard(
                   entry = entry,
                   isActive = isActive,
                   isOfflineDownloaded = isOffline,
                   hasLocalOrCachedFile = hasLocalOrCachedFile,
                   transferState = transferState,
-                  preferTitleArPrimary = false,
-                  variantCount = variants.size,
-                  variantsExpanded = isVariantsExpanded,
-                  onToggleVariantsExpanded = if (variants.isNotEmpty()) {
-                    { expandedParentIds[normEntryId] = !isVariantsExpanded }
-                  } else {
-                    null
-                  },
+                  preferTitleArPrimary = true,
                   onLoadThumbnail = onLoadThumbnail,
                   onSelect = { onSelectPdfMushaf(entry) },
                   onDownload = { onDownloadPdfMushaf(entry) },
@@ -411,66 +411,19 @@ fun MushafsManagerScreen(
                   onDelete = { onDeletePdfMushaf(entry) },
                   onForceUpdate = { onForceUpdatePdfMushaf(entry) },
                 )
-
-                if (variants.isNotEmpty()) {
-                  AnimatedVisibility(
-                    visible = isVariantsExpanded,
-                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(150)),
-                  ) {
-                    Column(
-                      modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp)
-                        .testTag("variants_group_${entry.id}"),
-                      verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                      variants.forEach { variant ->
-                        val normVarId = ColorsGuideParser.normalizeId(variant.id)
-                        val varActive = activeMushafIsPdf && normalizedActivePdfId == normVarId
-                        val varOffline = offlinePdfIds.contains(variant.id)
-                        val varHasLocal = varOffline || localOrCachedPdfIds.contains(variant.id)
-                        val varTransfer = pdfTransferStates[variant.id] ?: PdfMushafTransferState(mushafId = variant.id)
-
-                        PdfVariantMushafRow(
-                          parentId = entry.id,
-                          entry = variant,
-                          isActive = varActive,
-                          isOfflineDownloaded = varOffline,
-                          hasLocalOrCachedFile = varHasLocal,
-                          transferState = varTransfer,
-                          onSelect = { onSelectPdfMushaf(variant) },
-                          onDownload = { onDownloadPdfMushaf(variant) },
-                          onCancel = { onCancelPdfTransfer(variant.id) },
-                          onDelete = { onDeletePdfMushaf(variant) },
-                          onForceUpdate = { onForceUpdatePdfMushaf(variant) },
-                        )
-                      }
-                    }
-                  }
-                }
               }
             }
 
-            if (displayGroups.combinedEntries.isNotEmpty()) {
-              item(key = "section_combined_mushafs", contentType = "section_header") {
-                Column(
-                  modifier = Modifier
-                    .padding(top = 8.dp)
-                    .testTag("section_combined_mushafs"),
-                ) {
-                  HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                  Spacer(Modifier.height(10.dp))
-                  Text(
-                    text = "مصاحف الأصحاب",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
+            if (flatSections.combinedEntries.isNotEmpty()) {
+              item(key = "section_combined_mushafs", contentType = "section_divider") {
+                PdfMushafsSectionDivider(
+                  title = "مصاحف الأصحاب",
+                  testTag = "section_combined_mushafs",
+                )
               }
 
               items(
-                items = displayGroups.combinedEntries,
+                items = flatSections.combinedEntries,
                 key = { "pdf_combined_${it.id}" },
                 contentType = { "pdf_combined_card" },
               ) { entry ->
@@ -487,9 +440,6 @@ fun MushafsManagerScreen(
                   hasLocalOrCachedFile = hasLocalOrCachedFile,
                   transferState = transferState,
                   preferTitleArPrimary = true,
-                  variantCount = 0,
-                  variantsExpanded = false,
-                  onToggleVariantsExpanded = null,
                   onLoadThumbnail = onLoadThumbnail,
                   onSelect = { onSelectPdfMushaf(entry) },
                   onDownload = { onDownloadPdfMushaf(entry) },
@@ -639,174 +589,32 @@ private fun TextMushafManagerCard(
 }
 
 @Composable
-private fun PdfVariantMushafRow(
-  parentId: String,
-  entry: PdfMushafEntry,
-  isActive: Boolean,
-  isOfflineDownloaded: Boolean,
-  hasLocalOrCachedFile: Boolean,
-  transferState: PdfMushafTransferState,
-  onSelect: () -> Unit,
-  onDownload: () -> Unit,
-  onCancel: () -> Unit,
-  onDelete: () -> Unit,
-  onForceUpdate: () -> Unit,
+private fun PdfMushafsSectionDivider(
+  title: String,
+  testTag: String,
 ) {
-  val primaryLabel = entry.sourceAr?.takeIf { it.isNotBlank() } ?: entry.titleAr.ifBlank { entry.riwayaAr }
-
-  Surface(
-    shape = RoundedCornerShape(12.dp),
-    color = if (isActive) {
-      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-    } else {
-      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    },
-    border = BorderStroke(
-      width = if (isActive) 1.5.dp else 1.dp,
-      color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-    ),
+  Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(12.dp))
-      .clickable(enabled = !transferState.isBusy, onClick = onSelect)
-      .testTag("pdf_variant_row_${parentId}_${entry.id}"),
+      .padding(top = 6.dp, bottom = 2.dp)
+      .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        if (isOfflineDownloaded) {
-          Icon(
-            imageVector = Icons.Filled.CheckCircle,
-            contentDescription = "محمّل",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-              .size(20.dp)
-              .testTag("pdf_variant_downloaded_${parentId}_${entry.id}"),
-          )
-        } else {
-          Icon(
-            imageVector = Icons.Filled.Public,
-            contentDescription = "أونلاين",
-            tint = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = primaryLabel,
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
-            fontWeight = FontWeight.Bold,
-            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "${entry.pages} صفحة • ${"%.1f".format(Locale.US, entry.sizeMB)} ميجابايت" +
-              if (isActive) " • نشط" else "",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-
-        if (!transferState.isBusy) {
-          if (hasLocalOrCachedFile) {
-            IconButton(
-              onClick = onForceUpdate,
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("force_update_variant_${parentId}_${entry.id}"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Refresh,
-                contentDescription = "تحديث الملف",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-          if (isOfflineDownloaded) {
-            IconButton(
-              onClick = onDelete,
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("delete_variant_${parentId}_${entry.id}"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Delete,
-                contentDescription = "حذف المصحف",
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          } else {
-            IconButton(
-              onClick = onDownload,
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("download_variant_${parentId}_${entry.id}"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.CloudDownload,
-                contentDescription = "تنزيل المصحف",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
-      }
-
-      if (transferState.errorMessage != null) {
-        Text(
-          text = transferState.errorMessage,
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.error,
-        )
-      }
-
-      if (transferState.isBusy) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = if (transferState.isDownloadingOffline) {
-                "جاري التنزيل (${transferState.progressPercent}%)"
-              } else {
-                "جاري التحميل للفتح (${transferState.progressPercent}%)"
-              },
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
-            )
-            TextButton(
-              onClick = onCancel,
-              modifier = Modifier.minimumInteractiveComponentSize(),
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-              Text("إلغاء", style = MaterialTheme.typography.labelSmall)
-            }
-          }
-          LinearProgressIndicator(
-            progress = { (transferState.progressPercent / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(6.dp)
-              .clip(RoundedCornerShape(999.dp)),
-          )
-        }
-      }
-    }
+    HorizontalDivider(
+      modifier = Modifier.weight(1f),
+      color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+    )
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      textAlign = TextAlign.Center,
+    )
+    HorizontalDivider(
+      modifier = Modifier.weight(1f),
+      color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+    )
   }
 }
 
@@ -818,9 +626,6 @@ private fun PdfMushafWideCard(
   hasLocalOrCachedFile: Boolean,
   transferState: PdfMushafTransferState,
   preferTitleArPrimary: Boolean = false,
-  variantCount: Int = 0,
-  variantsExpanded: Boolean = false,
-  onToggleVariantsExpanded: (() -> Unit)? = null,
   onLoadThumbnail: suspend (PdfMushafEntry) -> Bitmap?,
   onSelect: () -> Unit,
   onDownload: () -> Unit,
@@ -839,15 +644,10 @@ private fun PdfMushafWideCard(
     entry.riwayaAr.ifBlank { entry.titleAr }
   }
   val secondarySubtitle = if (preferTitleArPrimary) {
-    entry.riwayaAr.takeIf { it.isNotBlank() && it != primaryHeading }
+    null
   } else {
     entry.titleAr.takeIf { it.isNotBlank() && it != primaryHeading }
   }
-  val arrowRotation by animateFloatAsState(
-    targetValue = if (variantsExpanded) 180f else 0f,
-    animationSpec = tween(durationMillis = 200),
-    label = "variant_expand_arrow_${entry.id}",
-  )
 
   Surface(
     shape = RoundedCornerShape(14.dp),
@@ -910,47 +710,23 @@ private fun PdfMushafWideCard(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = primaryHeading,
-              style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
+        Text(
+          text = primaryHeading,
+          style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
 
-            if (secondarySubtitle != null) {
-              Text(
-                text = secondarySubtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-
-          if (onToggleVariantsExpanded != null && variantCount > 0) {
-            IconButton(
-              onClick = onToggleVariantsExpanded,
-              modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("expand_variants_${entry.id}"),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.ExpandMore,
-                contentDescription = if (variantsExpanded) "إخفاء الروايات الفرعية" else "عرض الروايات الفرعية",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.rotate(arrowRotation),
-              )
-            }
-          }
+        if (secondarySubtitle != null) {
+          Text(
+            text = secondarySubtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
 
         if (!entry.creditAr.isNullOrBlank()) {

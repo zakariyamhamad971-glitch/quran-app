@@ -1,7 +1,116 @@
 package com.example.data.prayer
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
 import androidx.compose.runtime.Immutable
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import org.json.JSONObject
+
+enum class AdhanAudioChannel(val arabicLabel: String, val subtitleAr: String) {
+  MEDIA(
+    arabicLabel = "الوسائط",
+    subtitleAr = "الافتراضي — يتيح التحكم بصوت الأذان من أزرار الصوت أثناء التشغيل",
+  ),
+  ALARM(
+    arabicLabel = "المنبّه",
+    subtitleAr = "يعمل عبر قناة المنبّه المستقلة عن صوت الوسائط",
+  );
+
+  companion object {
+    fun fromKey(raw: String?): AdhanAudioChannel =
+      entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MEDIA
+  }
+}
+
+@Immutable
+data class StreamVolumeSnapshot(
+  val currentVolume: Int = 0,
+  val maxVolume: Int = 1,
+) {
+  val percent: Int
+    get() = AdhanVolumeController.volumePercent(currentVolume, maxVolume)
+  val isZero: Boolean
+    get() = currentVolume <= 0
+}
+
+object AdhanVolumeController {
+  const val MIN_ADHAN_VOLUME_RATIO = 0.40f
+
+  fun streamTypeFor(channel: AdhanAudioChannel): Int = when (channel) {
+    AdhanAudioChannel.MEDIA -> AudioManager.STREAM_MUSIC
+    AdhanAudioChannel.ALARM -> AudioManager.STREAM_ALARM
+  }
+
+  fun audioUsageFor(channel: AdhanAudioChannel): Int = when (channel) {
+    AdhanAudioChannel.MEDIA -> AudioAttributes.USAGE_MEDIA
+    AdhanAudioChannel.ALARM -> AudioAttributes.USAGE_ALARM
+  }
+
+  fun computeMinimumGuardTargetVolume(
+    currentVolume: Int,
+    maxVolume: Int,
+    minRatio: Float = MIN_ADHAN_VOLUME_RATIO,
+  ): Int? {
+    if (maxVolume <= 0) return null
+    val exactPercent = (minRatio * 100f).roundToInt().coerceIn(1, 100)
+    val threshold = ceil((maxVolume * exactPercent) / 100.0).toInt().coerceIn(1, maxVolume)
+    return if (currentVolume < threshold) threshold else null
+  }
+
+  fun volumePercent(currentVolume: Int, maxVolume: Int): Int {
+    if (maxVolume <= 0) return 0
+    return ((currentVolume.coerceIn(0, maxVolume) * 100f) / maxVolume.toFloat())
+      .roundToInt()
+      .coerceIn(0, 100)
+  }
+
+  fun readStreamVolumeSnapshot(
+    context: Context,
+    channel: AdhanAudioChannel,
+  ): StreamVolumeSnapshot {
+    return runCatching {
+      val am = context.getSystemService(AudioManager::class.java) ?: return StreamVolumeSnapshot()
+      val stream = streamTypeFor(channel)
+      val cur = am.getStreamVolume(stream)
+      val max = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+      StreamVolumeSnapshot(currentVolume = cur, maxVolume = max)
+    }.getOrDefault(StreamVolumeSnapshot())
+  }
+
+  fun ensureMinimumStreamVolumeIfNeeded(
+    context: Context,
+    channel: AdhanAudioChannel,
+    guardEnabled: Boolean,
+  ): Boolean {
+    if (!guardEnabled) return false
+    return runCatching {
+      val am = context.getSystemService(AudioManager::class.java) ?: return@runCatching false
+      val stream = streamTypeFor(channel)
+      val current = am.getStreamVolume(stream)
+      val max = am.getStreamMaxVolume(stream)
+      val target = computeMinimumGuardTargetVolume(current, max) ?: return@runCatching false
+      am.setStreamVolume(stream, target, 0)
+      true
+    }.getOrDefault(false)
+  }
+
+  fun adjustStreamVolume(
+    context: Context,
+    channel: AdhanAudioChannel,
+    direction: Int,
+    showUi: Boolean = false,
+  ): Boolean {
+    return runCatching {
+      val am = context.getSystemService(AudioManager::class.java) ?: return@runCatching false
+      val stream = streamTypeFor(channel)
+      val flags = if (showUi) AudioManager.FLAG_SHOW_UI else 0
+      am.adjustStreamVolume(stream, direction, flags)
+      true
+    }.getOrDefault(false)
+  }
+}
 
 enum class PrayerAlarmMode(val arabicLabel: String, val subtitleAr: String) {
   SILENT(
@@ -54,6 +163,8 @@ data class AdhanSettingsState(
   val persistentCountdownEnabled: Boolean = true,
   val preAdhanMinutes: Int = 0,
   val adhanVolumePercent: Int = 100,
+  val audioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA,
+  val minVolumeGuardEnabled: Boolean = true,
   val vibrateOnAdhan: Boolean = true,
   val shortAlertOnly: Boolean = false,
   val backgroundImagePath: String? = null,

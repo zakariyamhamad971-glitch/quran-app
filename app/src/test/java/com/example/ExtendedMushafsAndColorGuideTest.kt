@@ -3,7 +3,7 @@ package com.example
 import com.example.data.pdf.ColorsGuideParser
 import com.example.data.pdf.PdfManifestParser
 import com.example.data.pdf.PdfMushafRepository
-import com.example.ui.components.groupPdfMushafsForDisplay
+import com.example.ui.components.partitionPdfMushafsFlat
 import com.example.viewmodel.ReaderUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -171,13 +171,15 @@ class ExtendedMushafsAndColorGuideTest {
     assertEquals("دار المعرفة", e27.creditAr)
     assertEquals(603, e27.pages)
 
-    val groups = groupPdfMushafsForDisplay(parsed)
-    assertEquals(listOf("2", "7", "8", "9"), groups.primaryEntries.map { it.id })
-    assertEquals(listOf("27", "28"), groups.combinedEntries.map { it.id })
-    assertEquals(listOf("21", "22"), groups.variantsByParentId["9"]?.map { it.id })
-    assertEquals(listOf("24"), groups.variantsByParentId["2"]?.map { it.id })
-    assertEquals(listOf("23"), groups.variantsByParentId["7"]?.map { it.id })
-    assertEquals(listOf("23"), groups.variantsByParentId["8"]?.map { it.id })
+    val sections = partitionPdfMushafsFlat(parsed)
+    assertEquals(10, sections.totalCount)
+    assertEquals(listOf("2", "7", "8", "9"), sections.legacyEntries.map { it.id })
+    assertEquals(listOf("21", "22", "23", "24"), sections.tayyibahEntries.map { it.id })
+    assertEquals(listOf("27", "28"), sections.combinedEntries.map { it.id })
+
+    assertTrue(sections.legacyEntries.none { it.isExtendedQiraatMushaf })
+    assertTrue(sections.tayyibahEntries.all { it.isExtendedQiraatMushaf })
+    assertTrue(sections.combinedEntries.all { it.isExtendedQiraatMushaf })
   }
 
   @Test

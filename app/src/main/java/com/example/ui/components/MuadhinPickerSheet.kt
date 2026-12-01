@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.media.AudioManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -234,6 +238,17 @@ fun MuadhinPickerSheet(
   var isUserSeeking by remember { mutableStateOf(false) }
   var seekSliderMs by remember { mutableFloatStateOf(0f) }
 
+  val isPreviewActive = activeRecording != null && (isPlayingPreview || isBufferingPreview)
+  DisposableEffect(context, isPreviewActive) {
+    val hostActivity = findMuadhinHostActivity(context)
+    if (isPreviewActive) {
+      hostActivity?.volumeControlStream = AudioManager.STREAM_MUSIC
+    }
+    onDispose {
+      hostActivity?.volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+    }
+  }
+
   // Track queued retry URIs if primary fails
   var pendingFallbackUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -402,7 +417,7 @@ fun MuadhinPickerSheet(
       } else {
         playMediaUri(Uri.parse(recording.primaryUrl))
       }
-    } else if (localFile.exists() && localFile.length() > 4096L) {
+    } else if (soundRepository.isMuezzinDownloaded(recording.id)) {
       pendingFallbackUrls = listOf(recording.primaryUrl, recording.fallbackUrl).distinct()
       playMediaUri(Uri.fromFile(localFile))
     } else {
@@ -2534,4 +2549,13 @@ private fun formatBytesArabic(bytes: Long): String? {
     val kb = (bytes / 1024L).coerceAtLeast(1L)
     "${PrayerFormatters.toArabicIndicDigits(kb.toString())} ك.ب"
   }
+}
+
+private fun findMuadhinHostActivity(context: Context): Activity? {
+  var cur: Context? = context
+  while (cur is ContextWrapper) {
+    if (cur is Activity) return cur
+    cur = cur.baseContext
+  }
+  return null
 }

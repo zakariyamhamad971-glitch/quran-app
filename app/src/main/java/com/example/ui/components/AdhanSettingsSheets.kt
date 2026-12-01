@@ -1,10 +1,16 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.database.ContentObserver
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +53,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,10 +95,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.prayer.AdhanAlarmScheduler
+import com.example.data.prayer.AdhanAudioChannel
 import com.example.data.prayer.AdhanNotificationHelper
 import com.example.data.prayer.AdhanRecordingItem
 import com.example.data.prayer.AdhanSettingsState
 import com.example.data.prayer.AdhanSoundRepository
+import com.example.data.prayer.AdhanVolumeController
 import com.example.data.prayer.AsrMadhab
 import com.example.data.prayer.IqamaConfig
 import com.example.data.prayer.KiwifuAdhanParser
@@ -113,6 +121,7 @@ fun PrayerSoundConfigSheet(
   prayerType: PrayerType,
   currentConfig: PrayerAlarmConfig,
   isTestPlaying: Boolean,
+  audioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA,
   muezzinNotes: Map<String, String> = emptyMap(),
   recording404Counts: Map<String, Int> = emptyMap(),
   onSaveMuezzinNote: (String, String) -> Unit = { _, _ -> },
@@ -130,6 +139,19 @@ fun PrayerSoundConfigSheet(
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var showMuadhinPicker by remember { mutableStateOf(false) }
+
+  DisposableEffect(context, isTestPlaying, audioChannel) {
+    val activity = findAdhanSettingsHostActivity(context)
+    if (isTestPlaying && activity != null) {
+      val prev = activity.volumeControlStream
+      activity.volumeControlStream = AdhanVolumeController.streamTypeFor(audioChannel)
+      onDispose {
+        activity.volumeControlStream = prev
+      }
+    } else {
+      onDispose {}
+    }
+  }
 
   val openDocumentLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
@@ -386,6 +408,8 @@ fun AdhanAlarmsManagementSheet(
   onTogglePersistentCountdown: (Boolean) -> Unit,
   onSelectPreAdhanMinutes: (Int) -> Unit = {},
   onChangeVolumePercent: (Int) -> Unit = {},
+  onSelectAudioChannel: (AdhanAudioChannel) -> Unit = {},
+  onToggleMinVolumeGuard: (Boolean) -> Unit = {},
   onToggleVibrate: (Boolean) -> Unit = {},
   onToggleShortAlertOnly: (Boolean) -> Unit = {},
   onSelectBackground: (path: String?, label: String?) -> Unit = { _, _ -> },
@@ -512,6 +536,8 @@ fun AdhanAlarmsManagementSheet(
           onTogglePersistentCountdown = onTogglePersistentCountdown,
           onSelectPreAdhanMinutes = onSelectPreAdhanMinutes,
           onChangeVolumePercent = onChangeVolumePercent,
+          onSelectAudioChannel = onSelectAudioChannel,
+          onToggleMinVolumeGuard = onToggleMinVolumeGuard,
           onToggleVibrate = onToggleVibrate,
           onToggleShortAlertOnly = onToggleShortAlertOnly,
           onSelectBackground = onSelectBackground,
@@ -538,6 +564,8 @@ fun AdhanControlsSection(
   onTogglePersistentCountdown: (Boolean) -> Unit,
   onSelectPreAdhanMinutes: (Int) -> Unit = {},
   onChangeVolumePercent: (Int) -> Unit = {},
+  onSelectAudioChannel: (AdhanAudioChannel) -> Unit = {},
+  onToggleMinVolumeGuard: (Boolean) -> Unit = {},
   onToggleVibrate: (Boolean) -> Unit = {},
   onToggleShortAlertOnly: (Boolean) -> Unit = {},
   onSelectBackground: (path: String?, label: String?) -> Unit = { _, _ -> },
@@ -551,6 +579,7 @@ fun AdhanControlsSection(
   val context = LocalContext.current
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
   var refreshTick by remember { mutableIntStateOf(0) }
+  var volumeTick by remember { mutableIntStateOf(0) }
   var showBgPicker by remember { mutableStateOf(false) }
   var pendingIqamaSoundPrayer by remember { mutableStateOf<PrayerType?>(null) }
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -559,12 +588,48 @@ fun AdhanControlsSection(
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         refreshTick++
+        volumeTick++
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
       lifecycleOwner.lifecycle.removeObserver(observer)
     }
+  }
+
+  DisposableEffect(context) {
+    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+      override fun onChange(selfChange: Boolean) {
+        volumeTick++
+      }
+    }
+    runCatching {
+      context.contentResolver.registerContentObserver(
+        Settings.System.CONTENT_URI,
+        true,
+        observer,
+      )
+    }
+    onDispose {
+      runCatching { context.contentResolver.unregisterContentObserver(observer) }
+    }
+  }
+
+  DisposableEffect(context, isTestPlaying, adhanSettings.audioChannel) {
+    val activity = findAdhanSettingsHostActivity(context)
+    if (isTestPlaying && activity != null) {
+      val prev = activity.volumeControlStream
+      activity.volumeControlStream = AdhanVolumeController.streamTypeFor(adhanSettings.audioChannel)
+      onDispose {
+        activity.volumeControlStream = prev
+      }
+    } else {
+      onDispose {}
+    }
+  }
+
+  val mediaVolumeSnapshot = remember(context, volumeTick) {
+    AdhanVolumeController.readStreamVolumeSnapshot(context, AdhanAudioChannel.MEDIA)
   }
 
   val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -933,6 +998,126 @@ fun AdhanControlsSection(
             .fillMaxWidth()
             .testTag("adhan_volume_slider"),
         )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "قناة صوت الأذان",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text = adhanSettings.audioChannel.subtitleAr,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            FilterChip(
+              selected = adhanSettings.audioChannel == AdhanAudioChannel.MEDIA,
+              onClick = { onSelectAudioChannel(AdhanAudioChannel.MEDIA) },
+              label = { Text("${AdhanAudioChannel.MEDIA.arabicLabel} (افتراضي)") },
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("adhan_channel_media_chip"),
+            )
+            FilterChip(
+              selected = adhanSettings.audioChannel == AdhanAudioChannel.ALARM,
+              onClick = { onSelectAudioChannel(AdhanAudioChannel.ALARM) },
+              label = { Text(AdhanAudioChannel.ALARM.arabicLabel) },
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("adhan_channel_alarm_chip"),
+            )
+          }
+
+          if (adhanSettings.audioChannel == AdhanAudioChannel.MEDIA && mediaVolumeSnapshot.isZero) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("adhan_media_zero_volume_warning"),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  modifier = Modifier.weight(1f),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(Modifier.width(8.dp))
+                  Text(
+                    text = if (adhanSettings.minVolumeGuardEnabled) {
+                      "صوت الوسائط في الجهاز حالياً ٠٪ — سيتم رفعه تلقائياً عند الأذان."
+                    } else {
+                      "تحذير: صوت الوسائط في الجهاز مكتوم (٠٪) ولن يُسمع الأذان."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                  )
+                }
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                  onClick = {
+                    AdhanVolumeController.adjustStreamVolume(
+                      context = context,
+                      channel = AdhanAudioChannel.MEDIA,
+                      direction = AudioManager.ADJUST_RAISE,
+                      showUi = true,
+                    )
+                    volumeTick++
+                  },
+                  modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                  Text("رفع")
+                }
+              }
+            }
+          }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "حد أدنى لصوت الأذان",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "يرفع صوت القناة تلقائياً إلى ٤٠٪ على الأقل عند بدء الأذان إذا كان مكتوماً",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Spacer(Modifier.width(8.dp))
+          Switch(
+            checked = adhanSettings.minVolumeGuardEnabled,
+            onCheckedChange = onToggleMinVolumeGuard,
+            modifier = Modifier.testTag("adhan_min_volume_guard_switch"),
+          )
+        }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
@@ -1581,4 +1766,12 @@ private fun openAppDetailsSettings(context: Context) {
     data = Uri.parse("package:${context.packageName}")
   }
   runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+private tailrec fun findAdhanSettingsHostActivity(context: Context): Activity? {
+  return when (context) {
+    is Activity -> context
+    is ContextWrapper -> findAdhanSettingsHostActivity(context.baseContext)
+    else -> null
+  }
 }

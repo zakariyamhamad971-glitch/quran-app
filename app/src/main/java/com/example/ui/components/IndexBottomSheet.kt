@@ -165,6 +165,7 @@ fun FullScreenQuranIndex(
   currentPage: Int,
   totalPages: Int = 604,
   isDarkTheme: Boolean,
+  hidePageMadinahMetadata: Boolean = false,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   miniAudioStateFlow: StateFlow<AudioMiniUiState>,
   audioStateFlow: StateFlow<AudioPlaybackUiState>,
@@ -552,6 +553,7 @@ fun FullScreenQuranIndex(
           recentPages = recentPages,
           currentPage = currentPage,
           isDarkTheme = isDarkTheme,
+          hidePageMadinahMetadata = hidePageMadinahMetadata,
           activeReciterFlow = activeReciterFlow,
           downloadedKeys = downloadedKeys,
           downloadProgress = downloadProgress,
@@ -638,6 +640,7 @@ private fun QuranIndexContentHost(
   recentPages: List<Int>,
   currentPage: Int,
   isDarkTheme: Boolean,
+  hidePageMadinahMetadata: Boolean = false,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -663,6 +666,7 @@ private fun QuranIndexContentHost(
     recentPages = recentPages,
     currentPage = currentPage,
     isDarkTheme = isDarkTheme,
+    hidePageMadinahMetadata = hidePageMadinahMetadata,
     activeReciter = activeReciter,
     downloadedKeys = downloadedKeys,
     downloadProgress = downloadProgress,
@@ -1550,6 +1554,7 @@ private fun QuranIndexContent(
   recentPages: List<Int> = emptyList(),
   currentPage: Int,
   isDarkTheme: Boolean = false,
+  hidePageMadinahMetadata: Boolean = false,
   activeReciter: VerifiedReciter?,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -1811,14 +1816,22 @@ private fun QuranIndexContent(
               key = { "recent_page_$it" },
               contentType = { "recent_page_row" },
             ) { page ->
-              val surahName = remember(page, surahs) {
-                surahs.firstOrNull { page in it.startPage..it.endPage }?.nameArabic
-                  ?: surahs.lastOrNull { it.startPage <= page }?.nameArabic.orEmpty()
+              val surahName = remember(page, surahs, hidePageMadinahMetadata) {
+                if (hidePageMadinahMetadata) {
+                  ""
+                } else {
+                  surahs.firstOrNull { page in it.startPage..it.endPage }?.nameArabic
+                    ?: surahs.lastOrNull { it.startPage <= page }?.nameArabic.orEmpty()
+                }
               }
-              val juzNum = remember(page, sortedJuzs, quartersByJuz) {
-                quartersByJuz.values.flatten()
-                  .lastOrNull { it.pageNumber <= page }?.juzNumber
-                  ?: sortedJuzs.lastOrNull { it.startPage <= page }?.juzNumber
+              val juzNum = remember(page, sortedJuzs, quartersByJuz, hidePageMadinahMetadata) {
+                if (hidePageMadinahMetadata) {
+                  null
+                } else {
+                  quartersByJuz.values.flatten()
+                    .lastOrNull { it.pageNumber <= page }?.juzNumber
+                    ?: sortedJuzs.lastOrNull { it.startPage <= page }?.juzNumber
+                }
               }
               Row(
                 modifier = Modifier
@@ -1843,7 +1856,7 @@ private fun QuranIndexContent(
                   Spacer(Modifier.width(14.dp))
                   Column {
                     Text(
-                      text = if (surahName.isNotBlank()) "سورة $surahName" else "صفحة ${toArabicIndicDigits(page)}",
+                      text = if (!hidePageMadinahMetadata && surahName.isNotBlank()) "سورة $surahName" else "صفحة ${toArabicIndicDigits(page)}",
                       style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = AmiriFontFamily,
                         fontSize = 17.sp,
@@ -1852,16 +1865,18 @@ private fun QuranIndexContent(
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                      text = if (juzNum != null) {
-                        "صفحة ${toArabicIndicDigits(page)}، جزء ${toArabicIndicDigits(juzNum)}"
-                      } else {
-                        "صفحة ${toArabicIndicDigits(page)}"
-                      },
-                      style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                      color = mutedColor,
-                      maxLines = 1,
-                    )
+                    if (!hidePageMadinahMetadata) {
+                      Text(
+                        text = if (juzNum != null) {
+                          "صفحة ${toArabicIndicDigits(page)}، جزء ${toArabicIndicDigits(juzNum)}"
+                        } else {
+                          "صفحة ${toArabicIndicDigits(page)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = mutedColor,
+                        maxLines = 1,
+                      )
+                    }
                   }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -1977,9 +1992,13 @@ private fun QuranIndexContent(
                 }
               }
               items(bookmarks, key = { "page_bm_$it" }, contentType = { "bookmark_row" }) { page ->
-                val surahsOnPage = remember(page, surahs) {
-                  surahs.filter { page in it.startPage..it.endPage }
-                    .joinToString(" • ") { it.nameArabic }
+                val surahsOnPage = remember(page, surahs, hidePageMadinahMetadata) {
+                  if (hidePageMadinahMetadata) {
+                    ""
+                  } else {
+                    surahs.filter { page in it.startPage..it.endPage }
+                      .joinToString(" • ") { it.nameArabic }
+                  }
                 }
                 Row(
                   modifier = Modifier
@@ -2006,7 +2025,7 @@ private fun QuranIndexContent(
                         text = "صفحة ${toArabicIndicDigits(page)}",
                         style = MaterialTheme.typography.titleSmall,
                       )
-                      if (surahsOnPage.isNotBlank()) {
+                      if (!hidePageMadinahMetadata && surahsOnPage.isNotBlank()) {
                         Text(
                           text = "سورة $surahsOnPage",
                           style = MaterialTheme.typography.bodySmall,

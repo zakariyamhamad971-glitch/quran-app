@@ -358,6 +358,12 @@ private fun ReaderScreenContent(
   val shouldKeepScreenOn = isAppResumed &&
     !isHomeOpen &&
     !isQiblaOpen &&
+    !showMushafsManager &&
+    pendingMushafDestination == null &&
+    !showSettingsSheet &&
+    !showAdhanSettingsSheet &&
+    !showMuadhinsSheetFromSettings &&
+    editingAdhanPrayer == null &&
     (isIndexOpen || hasDownloadedMushaf)
 
   DisposableEffect(view, shouldKeepScreenOn) {
@@ -473,8 +479,14 @@ private fun ReaderScreenContent(
       }
     }
 
-    LaunchedEffect(visiblePagesSet, isHomeOpen, isIndexOpen, isQiblaOpen) {
-      if (isHomeOpen || isIndexOpen || isQiblaOpen) {
+    LaunchedEffect(
+      visiblePagesSet,
+      isHomeOpen,
+      isIndexOpen,
+      isQiblaOpen,
+      uiState.suppressMadinahMetadataForActivePdf,
+    ) {
+      if (isHomeOpen || isIndexOpen || isQiblaOpen || uiState.suppressMadinahMetadataForActivePdf) {
         activeQuarterBannerText = null
         return@LaunchedEffect
       }
@@ -761,6 +773,7 @@ private fun ReaderScreenContent(
                 surahs = uiState.surahs,
                 currentPage = uiState.currentPage,
                 isDarkTheme = isDarkTheme,
+                hideLastReadSurah = uiState.suppressMadinahMetadataForActivePdf,
                 onToggleTheme = { viewModel.toggleDarkMode() },
                 onOpenMushafIndex = openIndexOrDownload,
                 onResumeReader = openReaderOrDownload,
@@ -796,6 +809,7 @@ private fun ReaderScreenContent(
                 surahs = uiState.surahs,
                 currentPage = uiState.currentPage,
                 isDarkTheme = isDarkTheme,
+                hideLastReadSurah = uiState.suppressMadinahMetadataForActivePdf,
                 onToggleTheme = { viewModel.toggleDarkMode() },
                 onOpenMushafIndex = openIndexOrDownload,
                 onResumeReader = openReaderOrDownload,
@@ -830,6 +844,7 @@ private fun ReaderScreenContent(
         currentPage = uiState.currentPage,
         totalPages = activeTotalPages,
         isDarkTheme = isDarkTheme,
+        hidePageMadinahMetadata = uiState.suppressMadinahMetadataForActivePdf,
         activeReciterFlow = viewModel.activeReciterFlow,
         miniAudioStateFlow = viewModel.miniAudioStateFlow,
         audioStateFlow = viewModel.audioState,
@@ -1018,6 +1033,8 @@ private fun ReaderScreenContent(
         onTogglePersistentCountdown = prayerViewModel::setPersistentCountdownEnabled,
         onSelectPreAdhanMinutes = prayerViewModel::setAdhanPreAlertMinutes,
         onChangeVolumePercent = prayerViewModel::setAdhanVolumePercent,
+        onSelectAudioChannel = prayerViewModel::setAdhanAudioChannel,
+        onToggleMinVolumeGuard = prayerViewModel::setAdhanMinVolumeGuardEnabled,
         onToggleVibrate = prayerViewModel::setAdhanVibrateEnabled,
         onToggleShortAlertOnly = prayerViewModel::setAdhanShortAlertOnly,
         onSelectBackground = prayerViewModel::setAdhanBackground,
@@ -1058,6 +1075,7 @@ private fun ReaderScreenContent(
           prayerType = targetPrayer,
           currentConfig = prayerUiState.adhanSettings.configFor(targetPrayer),
           isTestPlaying = prayerUiState.isTestAdhanPlaying,
+          audioChannel = prayerUiState.adhanSettings.audioChannel,
           muezzinNotes = prayerUiState.muezzinNotes,
           recording404Counts = prayerUiState.muezzin404Counts,
           onSaveMuezzinNote = prayerViewModel::saveMuezzinNote,

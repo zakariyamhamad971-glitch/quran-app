@@ -27,6 +27,9 @@ data class PdfMushafEntry(
 
   val isCombined: Boolean
     get() = kind.equals("combined", ignoreCase = true)
+
+  val isExtendedQiraatMushaf: Boolean
+    get() = isVariant || isCombined || (id.trim().toIntOrNull()?.let { it >= 21 } == true)
 }
 
 @Immutable

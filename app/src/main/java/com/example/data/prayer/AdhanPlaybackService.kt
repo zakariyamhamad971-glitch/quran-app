@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -32,6 +34,10 @@ class AdhanPlaybackService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var autoStopJob: Job? = null
   private var vibrator: Vibrator? = null
+  private var activeAudioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA
+  private var currentPlayerVolumeRatio: Float = 1.0f
+  private var audioFocusRequest: AudioFocusRequest? = null
+  private var audioFocusListener: AudioManager.OnAudioFocusChangeListener? = null
   private lateinit var soundRepository: AdhanSoundRepository
 
   override fun onCreate() {
@@ -66,10 +72,13 @@ class AdhanPlaybackService : Service() {
         val muezzinGroupIdStr = intent.getStringExtra(EXTRA_MUEZZIN_GROUP_ID)
         val recordingFileStr = intent.getStringExtra(EXTRA_RECORDING_FILE_NAME)
         val volumePercent = intent.getIntExtra(EXTRA_VOLUME_PERCENT, 100).coerceIn(10, 100)
+        val audioChannel = AdhanAudioChannel.fromKey(intent.getStringExtra(EXTRA_AUDIO_CHANNEL))
+        val minVolumeGuardEnabled = intent.getBooleanExtra(EXTRA_MIN_VOLUME_GUARD_ENABLED, true)
         val vibrateEnabled = intent.getBooleanExtra(EXTRA_VIBRATE_ENABLED, true)
         val shortAlertOnly = intent.getBooleanExtra(EXTRA_SHORT_ALERT_ONLY, false)
         val mode = runCatching { PrayerAlarmMode.valueOf(modeName) }
           .getOrDefault(PrayerAlarmMode.SYSTEM_DEFAULT)
+        activeAudioChannel = audioChannel
 
         val config = PrayerAlarmConfig(
           mode = if (isTest && mode == PrayerAlarmMode.SILENT) PrayerAlarmMode.SYSTEM_DEFAULT else mode,
@@ -136,10 +145,17 @@ class AdhanPlaybackService : Service() {
           // Iqama has no bundled sound: play ONLY user SAF custom audio if chosen & readable
           val customUri = customUriStr?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
           if (customUri != null) {
+            AdhanVolumeController.ensureMinimumStreamVolumeIfNeeded(
+              context = applicationContext,
+              channel = audioChannel,
+              guardEnabled = minVolumeGuardEnabled,
+            )
+            requestAdhanAudioFocus(audioChannel)
             startAudioUri(
               uri = customUri,
               loopIfShortAlarm = false,
               volumePercent = volumePercent,
+              audioChannel = audioChannel,
               fallbackOnErrorToSystem = false,
             )
           }
@@ -147,10 +163,17 @@ class AdhanPlaybackService : Service() {
           val uri = soundRepository.resolvePlayableUri(config, prayerType)
           if (uri != null && config.mode != PrayerAlarmMode.SILENT) {
             val rawFallback = deriveRawFallbackUri(uri)
+            AdhanVolumeController.ensureMinimumStreamVolumeIfNeeded(
+              context = applicationContext,
+              channel = audioChannel,
+              guardEnabled = minVolumeGuardEnabled,
+            )
+            requestAdhanAudioFocus(audioChannel)
             startAudioUri(
               uri = uri,
               loopIfShortAlarm = !isTest && config.mode == PrayerAlarmMode.SYSTEM_DEFAULT,
               volumePercent = volumePercent,
+              audioChannel = audioChannel,
               secondaryRemoteUri = rawFallback,
             )
           }
@@ -207,24 +230,32 @@ class AdhanPlaybackService : Service() {
     uri: Uri,
     loopIfShortAlarm: Boolean,
     volumePercent: Int,
+    audioChannel: AdhanAudioChannel,
     fallbackOnErrorToSystem: Boolean = true,
     secondaryRemoteUri: Uri? = null,
   ) {
     releasePlayer()
     val vol = (volumePercent.coerceIn(10, 100) / 100f)
+    currentPlayerVolumeRatio = vol
     fun tryNextFallback() {
       if (secondaryRemoteUri != null && secondaryRemoteUri != uri) {
         startAudioUri(
           uri = secondaryRemoteUri,
           loopIfShortAlarm = loopIfShortAlarm,
           volumePercent = volumePercent,
+          audioChannel = audioChannel,
           fallbackOnErrorToSystem = fallbackOnErrorToSystem,
           secondaryRemoteUri = null,
         )
       } else if (fallbackOnErrorToSystem) {
         val fallback = soundRepository.resolveSystemDefaultAlarmUri()
         if (fallback != null && fallback != uri) {
-          startAudioUri(fallback, loopIfShortAlarm = loopIfShortAlarm, volumePercent = volumePercent)
+          startAudioUri(
+            uri = fallback,
+            loopIfShortAlarm = loopIfShortAlarm,
+            volumePercent = volumePercent,
+            audioChannel = audioChannel,
+          )
         } else {
           stopPlaybackAndExit()
         }
@@ -236,7 +267,7 @@ class AdhanPlaybackService : Service() {
       val mp = MediaPlayer().apply {
         setAudioAttributes(
           AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setUsage(AdhanVolumeController.audioUsageFor(audioChannel))
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build(),
         )
@@ -269,6 +300,63 @@ class AdhanPlaybackService : Service() {
     }.onFailure {
       tryNextFallback()
     }
+  }
+
+  private fun requestAdhanAudioFocus(channel: AdhanAudioChannel) {
+    abandonAdhanAudioFocus()
+    runCatching {
+      val am = getSystemService(AudioManager::class.java) ?: return
+      val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+          AudioManager.AUDIOFOCUS_LOSS -> stopPlaybackAndExit()
+          AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> runCatching {
+            mediaPlayer?.takeIf { it.isPlaying }?.pause()
+          }
+          AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> runCatching {
+            val duckVol = (currentPlayerVolumeRatio * 0.25f).coerceIn(0.05f, 1.0f)
+            mediaPlayer?.setVolume(duckVol, duckVol)
+          }
+          AudioManager.AUDIOFOCUS_GAIN -> runCatching {
+            mediaPlayer?.setVolume(currentPlayerVolumeRatio, currentPlayerVolumeRatio)
+            mediaPlayer?.takeIf { !it.isPlaying }?.start()
+          }
+        }
+      }
+      audioFocusListener = listener
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val attrs = AudioAttributes.Builder()
+          .setUsage(AdhanVolumeController.audioUsageFor(channel))
+          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+          .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+          .setAudioAttributes(attrs)
+          .setOnAudioFocusChangeListener(listener)
+          .build()
+        audioFocusRequest = req
+        am.requestAudioFocus(req)
+      } else {
+        @Suppress("DEPRECATION")
+        am.requestAudioFocus(
+          listener,
+          AdhanVolumeController.streamTypeFor(channel),
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+        )
+      }
+    }
+  }
+
+  private fun abandonAdhanAudioFocus() {
+    runCatching {
+      val am = getSystemService(AudioManager::class.java) ?: return@runCatching
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+      } else {
+        @Suppress("DEPRECATION")
+        audioFocusListener?.let { am.abandonAudioFocus(it) }
+      }
+    }
+    audioFocusRequest = null
+    audioFocusListener = null
   }
 
   private fun acquireSafetyWakeLock(timeoutMs: Long) {
@@ -305,6 +393,7 @@ class AdhanPlaybackService : Service() {
     autoStopJob?.cancel()
     autoStopJob = null
     releasePlayer()
+    abandonAdhanAudioFocus()
     stopVibration()
     releaseWakeLock()
     _isTestPlaying.value = false
@@ -323,6 +412,7 @@ class AdhanPlaybackService : Service() {
   override fun onDestroy() {
     autoStopJob?.cancel()
     releasePlayer()
+    abandonAdhanAudioFocus()
     stopVibration()
     releaseWakeLock()
     _isTestPlaying.value = false
@@ -343,6 +433,8 @@ class AdhanPlaybackService : Service() {
     const val EXTRA_MUEZZIN_GROUP_ID = "extra_muezzin_group_id"
     const val EXTRA_RECORDING_FILE_NAME = "extra_recording_file_name"
     const val EXTRA_VOLUME_PERCENT = "extra_volume_percent"
+    const val EXTRA_AUDIO_CHANNEL = "extra_audio_channel"
+    const val EXTRA_MIN_VOLUME_GUARD_ENABLED = "extra_min_volume_guard_enabled"
     const val EXTRA_VIBRATE_ENABLED = "extra_vibrate_enabled"
     const val EXTRA_SHORT_ALERT_ONLY = "extra_short_alert_only"
 
@@ -367,6 +459,8 @@ class AdhanPlaybackService : Service() {
       volumePercent: Int = 100,
       vibrateEnabled: Boolean = true,
       shortAlertOnly: Boolean = false,
+      audioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA,
+      minVolumeGuardEnabled: Boolean = true,
     ) {
       val intent = Intent(context, AdhanPlaybackService::class.java).apply {
         action = ACTION_START_ADHAN
@@ -381,6 +475,8 @@ class AdhanPlaybackService : Service() {
         putExtra(EXTRA_MUEZZIN_GROUP_ID, config.muezzinGroupId)
         putExtra(EXTRA_RECORDING_FILE_NAME, config.recordingFileName)
         putExtra(EXTRA_VOLUME_PERCENT, volumePercent)
+        putExtra(EXTRA_AUDIO_CHANNEL, audioChannel.name)
+        putExtra(EXTRA_MIN_VOLUME_GUARD_ENABLED, minVolumeGuardEnabled)
         putExtra(EXTRA_VIBRATE_ENABLED, vibrateEnabled)
         putExtra(EXTRA_SHORT_ALERT_ONLY, shortAlertOnly)
       }
@@ -396,6 +492,8 @@ class AdhanPlaybackService : Service() {
       iqamaConfig: IqamaConfig,
       volumePercent: Int = 100,
       vibrateEnabled: Boolean = true,
+      audioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA,
+      minVolumeGuardEnabled: Boolean = true,
     ) {
       val intent = Intent(context, AdhanPlaybackService::class.java).apply {
         action = ACTION_START_IQAMA
@@ -407,6 +505,8 @@ class AdhanPlaybackService : Service() {
         putExtra(EXTRA_ALARM_MODE, PrayerAlarmMode.CUSTOM_URI.name)
         putExtra(EXTRA_CUSTOM_URI, iqamaConfig.customUri)
         putExtra(EXTRA_VOLUME_PERCENT, volumePercent)
+        putExtra(EXTRA_AUDIO_CHANNEL, audioChannel.name)
+        putExtra(EXTRA_MIN_VOLUME_GUARD_ENABLED, minVolumeGuardEnabled)
         putExtra(EXTRA_VIBRATE_ENABLED, vibrateEnabled)
       }
       ContextCompat.startForegroundService(context, intent)
@@ -419,6 +519,8 @@ class AdhanPlaybackService : Service() {
       locationName: String,
       volumePercent: Int = 100,
       vibrateEnabled: Boolean = true,
+      audioChannel: AdhanAudioChannel = AdhanAudioChannel.MEDIA,
+      minVolumeGuardEnabled: Boolean = true,
     ) {
       val intent = Intent(context, AdhanPlaybackService::class.java).apply {
         action = ACTION_TEST_ADHAN_10S
@@ -433,6 +535,8 @@ class AdhanPlaybackService : Service() {
         putExtra(EXTRA_MUEZZIN_GROUP_ID, config.muezzinGroupId)
         putExtra(EXTRA_RECORDING_FILE_NAME, config.recordingFileName)
         putExtra(EXTRA_VOLUME_PERCENT, volumePercent)
+        putExtra(EXTRA_AUDIO_CHANNEL, audioChannel.name)
+        putExtra(EXTRA_MIN_VOLUME_GUARD_ENABLED, minVolumeGuardEnabled)
         putExtra(EXTRA_VIBRATE_ENABLED, vibrateEnabled)
       }
       ContextCompat.startForegroundService(context, intent)

@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.StartupStabilityManager
+import com.example.data.prayer.AdhanAudioChannel
 import com.example.data.prayer.AdhanSettingsState
 import com.example.data.prayer.AsrMadhab
 import com.example.data.prayer.CachedPrayerSchedule
@@ -130,6 +131,8 @@ class ReaderPreferences(private val context: Context) {
     val ADHAN_PERSISTENT_COUNTDOWN_ENABLED = booleanPreferencesKey("adhan_persistent_countdown_enabled")
     val ADHAN_PRE_ALERT_MINUTES = intPreferencesKey("adhan_pre_alert_minutes")
     val ADHAN_VOLUME_PERCENT = intPreferencesKey("adhan_volume_percent")
+    val ADHAN_AUDIO_CHANNEL = stringPreferencesKey("adhan_audio_channel")
+    val ADHAN_MIN_VOLUME_GUARD_ENABLED = booleanPreferencesKey("adhan_min_volume_guard_enabled")
     val ADHAN_VIBRATE_ENABLED = booleanPreferencesKey("adhan_vibrate_enabled")
     val ADHAN_SHORT_ALERT_ONLY = booleanPreferencesKey("adhan_short_alert_only")
     val ADHAN_BACKGROUND_PATH = stringPreferencesKey("adhan_background_path")
@@ -194,6 +197,8 @@ class ReaderPreferences(private val context: Context) {
       persistentCountdownEnabled = prefs.safeGet(Keys.ADHAN_PERSISTENT_COUNTDOWN_ENABLED) ?: true,
       preAdhanMinutes = (prefs.safeGet(Keys.ADHAN_PRE_ALERT_MINUTES) ?: 0).coerceIn(0, 60),
       adhanVolumePercent = (prefs.safeGet(Keys.ADHAN_VOLUME_PERCENT) ?: 100).coerceIn(10, 100),
+      audioChannel = AdhanAudioChannel.fromKey(prefs.safeGet(Keys.ADHAN_AUDIO_CHANNEL)),
+      minVolumeGuardEnabled = prefs.safeGet(Keys.ADHAN_MIN_VOLUME_GUARD_ENABLED) ?: true,
       vibrateOnAdhan = prefs.safeGet(Keys.ADHAN_VIBRATE_ENABLED) ?: true,
       shortAlertOnly = prefs.safeGet(Keys.ADHAN_SHORT_ALERT_ONLY) ?: false,
       backgroundImagePath = prefs.safeGet(Keys.ADHAN_BACKGROUND_PATH)?.takeIf { it.isNotBlank() },
@@ -671,6 +676,14 @@ class ReaderPreferences(private val context: Context) {
 
   suspend fun setAdhanVolumePercent(percent: Int) {
     context.dataStore.edit { it[Keys.ADHAN_VOLUME_PERCENT] = percent.coerceIn(10, 100) }
+  }
+
+  suspend fun setAdhanAudioChannel(channel: AdhanAudioChannel) {
+    context.dataStore.edit { it[Keys.ADHAN_AUDIO_CHANNEL] = channel.name }
+  }
+
+  suspend fun setAdhanMinVolumeGuardEnabled(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.ADHAN_MIN_VOLUME_GUARD_ENABLED] = enabled }
   }
 
   suspend fun setAdhanVibrateEnabled(enabled: Boolean) {

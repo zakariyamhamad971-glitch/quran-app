@@ -1,9 +1,15 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.KeyguardManager
+import android.database.ContentObserver
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -15,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,9 +35,14 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mosque
@@ -39,19 +51,23 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -67,9 +83,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.data.prayer.AdhanAudioChannel
 import com.example.data.prayer.AdhanNotificationHelper
 import com.example.data.prayer.AdhanPlaybackService
+import com.example.data.prayer.AdhanVolumeController
+import com.example.data.prayer.PrayerFormatters
 import com.example.data.prayer.PrayerType
+import com.example.data.prayer.StreamVolumeSnapshot
 import com.example.data.prefs.BackgroundTheme
 import com.example.data.prefs.ReaderPreferences
 import com.example.ui.components.IslamicAmbientBackground
@@ -95,14 +115,49 @@ class AdhanActivity : ComponentActivity() {
     val timeText = intent.getStringExtra(AdhanNotificationHelper.EXTRA_PRAYER_TIME_TEXT).orEmpty()
     val locationName = intent.getStringExtra(AdhanNotificationHelper.EXTRA_LOCATION_NAME).orEmpty()
     val isIqama = intent.getBooleanExtra(AdhanNotificationHelper.EXTRA_IS_IQAMA, false)
+    val initialChannel = AdhanAudioChannel.fromKey(
+      intent.getStringExtra(AdhanPlaybackService.EXTRA_AUDIO_CHANNEL),
+    )
 
     setContent {
       val context = LocalContext.current
       val prefs = remember(context) { ReaderPreferences(context.applicationContext) }
       val prayerPrefs by prefs.prayerStateFlow.collectAsStateWithLifecycle(
-        initialValue = ReaderPreferences.PersistedPrayerPreferences(),
+        initialValue = ReaderPreferences.PersistedPrayerPreferences(
+          adhanSettings = com.example.data.prayer.AdhanSettingsState(audioChannel = initialChannel),
+        ),
       )
       val bgPath = prayerPrefs.adhanSettings.backgroundImagePath
+      val audioChannel = prayerPrefs.adhanSettings.audioChannel
+      var volumeTick by remember { mutableIntStateOf(0) }
+
+      LaunchedEffect(audioChannel) {
+        (this@AdhanActivity as Activity).volumeControlStream =
+          AdhanVolumeController.streamTypeFor(audioChannel)
+        volumeTick++
+      }
+
+      DisposableEffect(context, audioChannel) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+          override fun onChange(selfChange: Boolean) {
+            volumeTick++
+          }
+        }
+        runCatching {
+          context.contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI,
+            true,
+            observer,
+          )
+        }
+        onDispose {
+          runCatching { context.contentResolver.unregisterContentObserver(observer) }
+        }
+      }
+
+      val volumeSnapshot = remember(context, audioChannel, volumeTick) {
+        AdhanVolumeController.readStreamVolumeSnapshot(context, audioChannel)
+      }
 
       CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         QabasatTheme(
@@ -118,6 +173,26 @@ class AdhanActivity : ComponentActivity() {
             locationName = locationName,
             backgroundImagePath = bgPath,
             isIqama = isIqama,
+            audioChannel = audioChannel,
+            volumeSnapshot = volumeSnapshot,
+            onVolumeUp = {
+              AdhanVolumeController.adjustStreamVolume(
+                context = context,
+                channel = audioChannel,
+                direction = AudioManager.ADJUST_RAISE,
+                showUi = true,
+              )
+              volumeTick++
+            },
+            onVolumeDown = {
+              AdhanVolumeController.adjustStreamVolume(
+                context = context,
+                channel = audioChannel,
+                direction = AudioManager.ADJUST_LOWER,
+                showUi = true,
+              )
+              volumeTick++
+            },
             onStartPrayer = { dismissAndFinish() },
             onFinishedPrayer = {
               if (dateKey.isNotBlank()) {
@@ -167,6 +242,10 @@ private fun AdhanLockScreenContent(
   locationName: String,
   backgroundImagePath: String?,
   isIqama: Boolean = false,
+  audioChannel: AdhanAudioChannel,
+  volumeSnapshot: StreamVolumeSnapshot,
+  onVolumeUp: () -> Unit,
+  onVolumeDown: () -> Unit,
   onStartPrayer: () -> Unit,
   onFinishedPrayer: () -> Unit,
   onDismiss: () -> Unit,
@@ -222,28 +301,27 @@ private fun AdhanLockScreenContent(
         .fillMaxSize()
         .windowInsetsPadding(WindowInsets.statusBars)
         .windowInsetsPadding(WindowInsets.navigationBars)
-        .padding(horizontal = 24.dp, vertical = 28.dp),
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 24.dp, vertical = 20.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
     ) {
-      Spacer(Modifier.height(12.dp))
-
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Surface(
           shape = CircleShape,
           color = Color(0xFF143833),
           border = BorderStroke(1.5.dp, QabasatNightGold.copy(alpha = 0.55f)),
-          modifier = Modifier.size(96.dp),
+          modifier = Modifier.size(92.dp),
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(
               imageVector = Icons.Filled.Mosque,
               contentDescription = null,
               tint = QabasatNightGold,
-              modifier = Modifier.size(48.dp),
+              modifier = Modifier.size(46.dp),
             )
           }
         }
@@ -260,7 +338,7 @@ private fun AdhanLockScreenContent(
           style = MaterialTheme.typography.displaySmall.copy(
             fontFamily = AmiriFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 44.sp,
+            fontSize = 42.sp,
           ),
           color = Color.White,
           textAlign = TextAlign.Center,
@@ -288,6 +366,124 @@ private fun AdhanLockScreenContent(
             color = Color.White.copy(alpha = 0.85f),
             textAlign = TextAlign.Center,
           )
+        }
+      }
+
+      // Live Adhan Volume Control Card
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("adhan_screen_volume_card"),
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = if (volumeSnapshot.isZero) {
+                  Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                  Icons.AutoMirrored.Filled.VolumeUp
+                },
+                contentDescription = null,
+                tint = if (volumeSnapshot.isZero) Color(0xFFFFB74D) else QabasatNightGold,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = "مستوى صوت ${audioChannel.arabicLabel}",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+              )
+            }
+            Text(
+              text = "${PrayerFormatters.toArabicIndicDigits(volumeSnapshot.percent)}٪",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+              color = if (volumeSnapshot.isZero) Color(0xFFFFB74D) else QabasatNightGold,
+              modifier = Modifier.testTag("adhan_screen_volume_percent"),
+            )
+          }
+
+          LinearProgressIndicator(
+            progress = { (volumeSnapshot.percent / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(6.dp)
+              .clip(RoundedCornerShape(3.dp)),
+            color = if (volumeSnapshot.isZero) Color(0xFFFFB74D) else QabasatNightGold,
+            trackColor = Color.White.copy(alpha = 0.20f),
+          )
+
+          if (volumeSnapshot.isZero) {
+            Text(
+              text = "الصوت مكتوم حالياً (٠٪) — اضغط «رفع الصوت» للاستماع",
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              color = Color(0xFFFFCC80),
+              textAlign = TextAlign.Center,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("adhan_screen_zero_volume_warning"),
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            FilledTonalButton(
+              onClick = onVolumeUp,
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = QabasatNightGold.copy(alpha = 0.24f),
+                contentColor = Color.White,
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 52.dp)
+                .testTag("adhan_volume_up_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(20.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = "رفع الصوت",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+              )
+            }
+
+            OutlinedButton(
+              onClick = onVolumeDown,
+              shape = RoundedCornerShape(14.dp),
+              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 52.dp)
+                .testTag("adhan_volume_down_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.VolumeDown,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = "خفض الصوت",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+              )
+            }
+          }
         }
       }
 

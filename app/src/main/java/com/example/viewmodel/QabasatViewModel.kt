@@ -165,6 +165,9 @@ data class ReaderUiState(
     } else {
       604
     }
+
+  val suppressMadinahMetadataForActivePdf: Boolean
+    get() = activeMushafIsPdf && activePdfEntry?.isExtendedQiraatMushaf == true
 }
 
 @Immutable
@@ -484,6 +487,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       isTwoPageMode = measuredIsTwoPageMode,
       pdfMushafId = pdfId,
       pdfFileKey = pdfId?.let { activePdfFileKeys[it] },
+      hideHeaderMetadata = st.suppressMadinahMetadataForActivePdf,
     )
     val cacheKey = computeGlobalFontCacheKey(baseSpec)?.first ?: return baseSpec
     val cachedSizes = globalFontSizeCache[cacheKey] ?: return baseSpec
@@ -783,6 +787,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           clampedAfterManifest?.let { clamped ->
             preferences.saveLastPage(clamped, updatedTotalPages)
           }
+          val refreshedSpec = rebuildRenderSpec()
+          if (refreshedSpec != activeRenderSpec) {
+            onRenderSpecUpdated(refreshedSpec)
+          }
           pruneAndRedownloadStalePdfFiles(list)
         }
 
@@ -927,6 +935,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           )
           val totalPages = updated.activeMushafTotalPages
           updated.copy(currentPage = updated.currentPage.coerceIn(1, totalPages))
+        }
+        val refreshedSpec = rebuildRenderSpec()
+        if (refreshedSpec != activeRenderSpec) {
+          onRenderSpecUpdated(refreshedSpec)
         }
         pruneAndRedownloadStalePdfFiles(list)
       }.onFailure {
@@ -1961,7 +1973,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
           var pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
           activePdfFileKeys[entry.id] = pdfFileKey
-          var fileSpec = spec.copy(pdfFileKey = pdfFileKey)
+          val suppressMeta = entry.isExtendedQiraatMushaf
+          var fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
           if (!forceReload) {
             pageBitmapRenderer.getCached(page, fileSpec, isPreview = false)?.let { cached ->
               _pagesState.update {
@@ -1975,19 +1988,23 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             }
           }
 
-          val headerMeta = quranRepository.getExistingPageHeaderMeta(page)
+          val headerMeta = if (suppressMeta) null else quranRepository.getExistingPageHeaderMeta(page)
           val (bodyW, _) = pageBitmapRenderer.computePdfBodySizePx(fileSpec, page)
           val surahsMap = cachedSurahsById.ifEmpty {
             quranRepository.getSurahs().getOrDefault(emptyList()).associateBy { it.id }.also {
               if (it.isNotEmpty()) cachedSurahsById = it
             }
           }
-          val madaniTopSurahId = com.example.data.quran.QulPageLayoutLoader
-            .getPageLines(getApplication(), MushafEdition.MADINAH_1421, page)
-            .minByOrNull { it.line }
-            ?.takeIf { it.type == "surah_name" }
-            ?.surah
-          val topSurah = madaniTopSurahId?.let { surahsMap[it] }
+          val topSurah = if (suppressMeta) {
+            null
+          } else {
+            val madaniTopSurahId = com.example.data.quran.QulPageLayoutLoader
+              .getPageLines(getApplication(), MushafEdition.MADINAH_1421, page)
+              .minByOrNull { it.line }
+              ?.takeIf { it.type == "surah_name" }
+              ?.surah
+            madaniTopSurahId?.let { surahsMap[it] }
+          }
 
           val hasFullPdfCached = !forceReload && pdfRendererBridge.getCached(
             pdfFile = pdfFile,
@@ -2015,7 +2032,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               pdfFile = previewFile
               pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
               activePdfFileKeys[entry.id] = pdfFileKey
-              fileSpec = spec.copy(pdfFileKey = pdfFileKey)
+              fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
             }
             if (activeRenderSpec != spec || !pageLruOrder.contains(page)) return@launch
 
@@ -2060,7 +2077,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             pdfFile = resolvedFile
             pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
             activePdfFileKeys[entry.id] = pdfFileKey
-            fileSpec = spec.copy(pdfFileKey = pdfFileKey)
+            fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
           }
 
           if (activeRenderSpec != spec || !pageLruOrder.contains(page)) {
