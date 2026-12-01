@@ -239,7 +239,7 @@ class ReaderPreferences(private val context: Context) {
     val bookmarks = prefs.safeGet(Keys.BOOKMARKS)
       .orEmpty()
       .mapNotNull { it.toIntOrNull() }
-      .filter { it in 1..604 }
+      .filter { it >= 1 }
       .sorted()
 
     val ayahBookmarks = decodeAyahBookmarks(prefs.safeGet(Keys.AYAH_BOOKMARKS).orEmpty())
@@ -250,7 +250,7 @@ class ReaderPreferences(private val context: Context) {
     val isPdf = (prefs.safeGet(Keys.ACTIVE_MUSHAF_IS_PDF) ?: false) && pdfId != null
 
     PersistedReaderState(
-      lastPage = (prefs.safeGet(Keys.LAST_PAGE) ?: 1).coerceIn(1, 604),
+      lastPage = (prefs.safeGet(Keys.LAST_PAGE) ?: 1).coerceAtLeast(1),
       bookmarks = bookmarks,
       ayahBookmarks = ayahBookmarks,
       mushafEdition = edition,
@@ -282,13 +282,14 @@ class ReaderPreferences(private val context: Context) {
     return runCatching {
       val arr = JSONArray(raw)
       (0 until arr.length()).mapNotNull { i ->
-        arr.optInt(i, -1).takeIf { it in 1..604 }
+        arr.optInt(i, -1).takeIf { it >= 1 }
       }.distinct().take(8)
     }.getOrDefault(emptyList())
   }
 
-  suspend fun saveRecentPage(page: Int) {
-    val clamped = page.coerceIn(1, 604)
+  suspend fun saveRecentPage(page: Int, maxPages: Int = 604) {
+    val safeMax = maxPages.coerceAtLeast(1)
+    val clamped = page.coerceIn(1, safeMax)
     context.dataStore.edit { prefs ->
       val current = decodeRecentPages(prefs[Keys.RECENT_PAGES]).toMutableList()
       current.remove(clamped)
@@ -319,8 +320,9 @@ class ReaderPreferences(private val context: Context) {
     }.getOrDefault(emptyMap())
   }
 
-  suspend fun saveLastPage(page: Int) {
-    context.dataStore.edit { it[Keys.LAST_PAGE] = page.coerceIn(1, 604) }
+  suspend fun saveLastPage(page: Int, maxPages: Int = 604) {
+    val safeMax = maxPages.coerceAtLeast(1)
+    context.dataStore.edit { it[Keys.LAST_PAGE] = page.coerceIn(1, safeMax) }
   }
 
   suspend fun toggleBookmark(page: Int) {
@@ -345,7 +347,7 @@ class ReaderPreferences(private val context: Context) {
     return raw.mapNotNull { entry ->
       val mainAndPage = entry.split("@")
       val versePart = mainAndPage.getOrNull(0) ?: return@mapNotNull null
-      val page = mainAndPage.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 604) ?: 1
+      val page = mainAndPage.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
       val sp = versePart.split(":")
       val surah = sp.getOrNull(0)?.toIntOrNull()?.takeIf { it in 1..114 } ?: return@mapNotNull null
       val ayah = sp.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 1 } ?: return@mapNotNull null
@@ -356,7 +358,7 @@ class ReaderPreferences(private val context: Context) {
 
   private fun encodeAyahBookmarks(items: List<AyahBookmark>): Set<String> {
     return items.distinctBy { it.verseKey }
-      .map { "${it.surahId}:${it.ayahNumber}@${it.pageNumber.coerceIn(1, 604)}" }
+      .map { "${it.surahId}:${it.ayahNumber}@${it.pageNumber.coerceAtLeast(1)}" }
       .toSet()
   }
 

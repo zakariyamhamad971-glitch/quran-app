@@ -163,6 +163,7 @@ fun FullScreenQuranIndex(
   ayahBookmarks: List<AyahBookmark> = emptyList(),
   recentPages: List<Int> = emptyList(),
   currentPage: Int,
+  totalPages: Int = 604,
   isDarkTheme: Boolean,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   miniAudioStateFlow: StateFlow<AudioMiniUiState>,
@@ -597,6 +598,7 @@ fun FullScreenQuranIndex(
   if (showGoToPageDialog) {
     GoToPageDialog(
       currentPage = currentPage,
+      totalPages = totalPages,
       onDismiss = { showGoToPageDialog = false },
       onConfirmPage = { page ->
         showGoToPageDialog = false
@@ -905,11 +907,13 @@ private fun IndexMiniAudioBar(
 @Composable
 private fun GoToPageDialog(
   currentPage: Int,
+  totalPages: Int = 604,
   onDismiss: () -> Unit,
   onConfirmPage: (Int) -> Unit,
 ) {
+  val safeTotalPages = totalPages.coerceAtLeast(1)
   var pageText by remember { mutableStateOf("") }
-  val parsedPage = arabicDigitsToAscii(pageText).trim().toIntOrNull()?.takeIf { it in 1..604 }
+  val parsedPage = arabicDigitsToAscii(pageText).trim().toIntOrNull()?.takeIf { it in 1..safeTotalPages }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -917,7 +921,7 @@ private fun GoToPageDialog(
     text = {
       Column {
         Text(
-          text = "أدخل رقم الصفحة (${toArabicIndicDigits(1)} - ${toArabicIndicDigits(604)})",
+          text = "أدخل رقم الصفحة (${toArabicIndicDigits(1)} - ${toArabicIndicDigits(safeTotalPages)})",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

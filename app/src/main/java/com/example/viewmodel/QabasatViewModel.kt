@@ -151,7 +151,21 @@ data class ReaderUiState(
   val androidApiLevelText: String = "API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})",
   val recentPages: List<Int> = emptyList(),
   val tafsirFontSizeSp: Float = 18f,
-)
+) {
+  val activePdfEntry: PdfMushafEntry?
+    get() {
+      val activeId = ColorsGuideParser.normalizeId(activePdfMushafId)
+      if (!activeMushafIsPdf || activeId.isEmpty()) return null
+      return pdfMushafs.firstOrNull { ColorsGuideParser.normalizeId(it.id) == activeId }
+    }
+
+  val activeMushafTotalPages: Int
+    get() = if (activeMushafIsPdf) {
+      activePdfEntry?.pages?.coerceAtLeast(1) ?: 604
+    } else {
+      604
+    }
+}
 
 @Immutable
 data class QuranWordSearchUiState(
@@ -379,6 +393,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private var creditsJob: Job? = null
   private var recitersJob: Job? = null
   private var pdfManifestJob: Job? = null
+  private var hasAttemptedManifestNetworkRefresh: Boolean = false
 
   init {
     bootstrap()
@@ -625,9 +640,19 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         globalFontSizeCache.putAll(saved.globalFontSizes)
       }
 
+      val bootTotalPages = if (saved.activeMushafIsPdf) {
+        val normActivePdfId = ColorsGuideParser.normalizeId(saved.activePdfMushafId)
+        cachedManifest.firstOrNull { ColorsGuideParser.normalizeId(it.id) == normActivePdfId }
+          ?.pages
+          ?.coerceAtLeast(1)
+          ?: 604
+      } else {
+        604
+      }
+
       _uiState.update {
         it.copy(
-          currentPage = saved.lastPage,
+          currentPage = saved.lastPage.coerceIn(1, bootTotalPages),
           mushafEdition = saved.mushafEdition,
           isDarkMode = saved.isDarkMode,
           backgroundTheme = saved.backgroundTheme,
@@ -720,15 +745,56 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     ensurePlaybackConnected()
     viewModelScope.launch { audioCacheManager.refreshDownloadedKeys() }
 
-    if (saved.activeMushafIsPdf || localOrCachedPdfIds.value.isNotEmpty() || _uiState.value.pdfMushafs.isNotEmpty()) {
-      viewModelScope.launch {
-        val currentList = _uiState.value.pdfMushafs
-        if (currentList.isNotEmpty()) {
-          pruneAndRedownloadStalePdfFiles(currentList)
-        }
-        pdfMushafRepository.fetchManifest(forceRefresh = false).onSuccess { list ->
-          _uiState.update { it.copy(pdfMushafs = list, pdfManifestError = null) }
+    // Always re-fetch manifest.json and colors_guide.json when the app opens (with offline cache fallback)
+    // so new mushafs/fields are never hidden behind a stale cached copy.
+    viewModelScope.launch {
+      val currentList = _uiState.value.pdfMushafs
+      if (currentList.isNotEmpty()) {
+        pruneAndRedownloadStalePdfFiles(currentList)
+      }
+      coroutineScope {
+        val manifestDeferred = async { pdfMushafRepository.fetchManifest(forceRefresh = true) }
+        val guideDeferred = async { pdfMushafRepository.fetchColorsGuide() }
+
+        val manifestRes = manifestDeferred.await()
+        val guideRes = guideDeferred.await()
+
+        manifestRes.onSuccess { list ->
+          hasAttemptedManifestNetworkRefresh = true
+          var clampedAfterManifest: Int? = null
+          var updatedTotalPages = 604
+          _uiState.update { st ->
+            val updatedState = st.copy(
+              pdfMushafs = list,
+              pdfManifestError = null,
+              colorsGuideSections = ColorsGuideParser.orderSectionsByManifest(
+                sections = st.colorsGuideSections,
+                manifest = list,
+              ),
+            )
+            val totalPages = updatedState.activeMushafTotalPages
+            updatedTotalPages = totalPages
+            val clamped = updatedState.currentPage.coerceIn(1, totalPages)
+            if (clamped != updatedState.currentPage) {
+              clampedAfterManifest = clamped
+            }
+            updatedState.copy(currentPage = clamped)
+          }
+          clampedAfterManifest?.let { clamped ->
+            preferences.saveLastPage(clamped, updatedTotalPages)
+          }
           pruneAndRedownloadStalePdfFiles(list)
+        }
+
+        guideRes.onSuccess { guide ->
+          colorsGuideLoaded = true
+          _uiState.update { st ->
+            val ordered = ColorsGuideParser.orderSectionsByManifest(guide.riwayat, st.pdfMushafs)
+            st.copy(
+              colorsGuideSections = ordered,
+              colorsGuideError = null,
+            )
+          }
         }
       }
     }
@@ -756,6 +822,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         it.copy(
           mushafEdition = item.edition,
           activeMushafIsPdf = false,
+          currentPage = it.currentPage.coerceIn(1, 604),
         )
       }
       val nextSpec = rebuildRenderSpec()
@@ -789,6 +856,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         it.copy(
           mushafEdition = item.edition,
           activeMushafIsPdf = false,
+          currentPage = it.currentPage.coerceIn(1, 604),
         )
       }
       val nextSpec = rebuildRenderSpec()
@@ -834,16 +902,21 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       if (cached.isNotEmpty() && _uiState.value.pdfMushafs.isEmpty()) {
         _uiState.update { it.copy(pdfMushafs = cached) }
       }
-      if (!forceRefresh && _uiState.value.pdfMushafs.isNotEmpty()) {
+      if (!forceRefresh && hasAttemptedManifestNetworkRefresh && _uiState.value.pdfMushafs.isNotEmpty()) {
         _uiState.update { it.copy(pdfManifestLoading = false, pdfManifestError = null) }
         pruneAndRedownloadStalePdfFiles(_uiState.value.pdfMushafs)
         return@launch
       }
-      _uiState.update { it.copy(pdfManifestLoading = true, pdfManifestError = null) }
+      if (_uiState.value.pdfMushafs.isEmpty()) {
+        _uiState.update { it.copy(pdfManifestLoading = true, pdfManifestError = null) }
+      } else {
+        _uiState.update { it.copy(pdfManifestError = null) }
+      }
       val res = pdfMushafRepository.fetchManifest(forceRefresh = forceRefresh)
       res.onSuccess { list ->
+        hasAttemptedManifestNetworkRefresh = true
         _uiState.update {
-          it.copy(
+          val updated = it.copy(
             pdfMushafs = list,
             pdfManifestLoading = false,
             pdfManifestError = null,
@@ -852,13 +925,15 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               manifest = list,
             ),
           )
+          val totalPages = updated.activeMushafTotalPages
+          updated.copy(currentPage = updated.currentPage.coerceIn(1, totalPages))
         }
         pruneAndRedownloadStalePdfFiles(list)
       }.onFailure {
         _uiState.update {
           it.copy(
             pdfManifestLoading = false,
-            pdfManifestError = "تعذر تحميل قائمة المصاحف",
+            pdfManifestError = if (it.pdfMushafs.isEmpty()) "تعذر تحميل قائمة المصاحف" else null,
           )
         }
       }
@@ -967,11 +1042,17 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
     viewModelScope.launch {
       preferences.setActivePdfMushaf(entry.id)
+      val targetTotalPages = entry.pages.coerceAtLeast(1)
+      val clampedPage = _uiState.value.currentPage.coerceIn(1, targetTotalPages)
+      if (clampedPage != _uiState.value.currentPage) {
+        preferences.saveLastPage(clampedPage, targetTotalPages)
+      }
       _uiState.update { st ->
         val updatedManifest = if (st.pdfMushafs.any { it.id == entry.id }) st.pdfMushafs else (st.pdfMushafs + entry).sortedBy { it.order }
         st.copy(
           activeMushafIsPdf = true,
           activePdfMushafId = entry.id,
+          currentPage = clampedPage,
           pdfMushafs = updatedManifest,
         )
       }
@@ -984,10 +1065,16 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     // Retained for backward compatibility
   }
 
+  private fun currentTotalPages(): Int = _uiState.value.activeMushafTotalPages
+
   fun ensureCurrentPageLoaded() {
     hasReaderActivated = true
-    val current = _uiState.value.currentPage.coerceIn(1, 604)
-    viewModelScope.launch { preferences.saveRecentPage(current) }
+    val totalPages = currentTotalPages()
+    val current = _uiState.value.currentPage.coerceIn(1, totalPages)
+    if (current != _uiState.value.currentPage) {
+      _uiState.update { it.copy(currentPage = current) }
+    }
+    viewModelScope.launch { preferences.saveRecentPage(current, totalPages) }
     val spec = activeRenderSpec
     if (spec.isValid) {
       loadPageWindow(current, spec)
@@ -1322,7 +1409,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun onPageChanged(page: Int) {
-    val clamped = page.coerceIn(1, 604)
+    val totalPages = currentTotalPages()
+    val clamped = page.coerceIn(1, totalPages)
     hasReaderActivated = true
     val spec = activeRenderSpec
     val currentState = _pagesState.value[clamped]
@@ -1332,8 +1420,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
     _uiState.update { it.copy(currentPage = clamped) }
     viewModelScope.launch {
-      preferences.saveLastPage(clamped)
-      preferences.saveRecentPage(clamped)
+      preferences.saveLastPage(clamped, totalPages)
+      preferences.saveRecentPage(clamped, totalPages)
     }
     if (spec.isValid) {
       loadPageWindow(clamped, spec)
@@ -1341,12 +1429,13 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun jumpToPage(page: Int) {
-    val clamped = page.coerceIn(1, 604)
+    val totalPages = currentTotalPages()
+    val clamped = page.coerceIn(1, totalPages)
     hasReaderActivated = true
     _uiState.update { it.copy(currentPage = clamped) }
     viewModelScope.launch {
-      preferences.saveLastPage(clamped)
-      preferences.saveRecentPage(clamped)
+      preferences.saveLastPage(clamped, totalPages)
+      preferences.saveRecentPage(clamped, totalPages)
     }
     val spec = activeRenderSpec
     if (spec.isValid) {
@@ -1656,12 +1745,13 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (!spec.isValid) return
     prefetchJob?.cancel()
 
+    val totalPages = currentTotalPages()
     val visiblePages = if (spec.isTwoPageMode) {
-      val rightPage = (((centerPage - 1) / 2) * 2 + 1).coerceIn(1, 604)
-      val leftPage = (rightPage + 1).coerceAtMost(604)
+      val rightPage = (((centerPage - 1) / 2) * 2 + 1).coerceIn(1, totalPages)
+      val leftPage = (rightPage + 1).coerceAtMost(totalPages)
       listOf(rightPage, leftPage).distinct()
     } else {
-      listOf(centerPage.coerceIn(1, 604))
+      listOf(centerPage.coerceIn(1, totalPages))
     }
 
     val prefetchPages = if (spec.isTwoPageMode) {
@@ -1675,13 +1765,13 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         rightPage - 2,
         rightPage - 3,
         rightPage - 4,
-      ).filter { it in 1..604 && it !in visiblePages }
+      ).filter { it in 1..totalPages && it !in visiblePages }
     } else {
       listOf(
         centerPage + 1,
         centerPage + 2,
         centerPage - 1,
-      ).filter { it in 1..604 && it !in visiblePages }
+      ).filter { it in 1..totalPages && it !in visiblePages }
     }
 
     val allTargets = visiblePages + prefetchPages
@@ -1799,7 +1889,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     forceReload: Boolean,
     isVisiblePriority: Boolean = true,
   ): Job? {
-    if (page !in 1..604 || !spec.isValid) return null
+    val totalPages = currentTotalPages()
+    if (page !in 1..totalPages || !spec.isValid) return null
 
     if (!forceReload) {
       val cached = pageBitmapRenderer.getCached(page, spec, isPreview = false)

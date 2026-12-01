@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -336,6 +337,43 @@ private fun ReaderScreenContent(
   }
   val view = LocalView.current
   val appContext = LocalContext.current.applicationContext
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var isAppResumed by remember {
+    mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+  }
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> isAppResumed = true
+        Lifecycle.Event.ON_PAUSE -> isAppResumed = false
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
+  val shouldKeepScreenOn = isAppResumed &&
+    !isHomeOpen &&
+    !isQiblaOpen &&
+    (isIndexOpen || hasDownloadedMushaf)
+
+  DisposableEffect(view, shouldKeepScreenOn) {
+    view.keepScreenOn = shouldKeepScreenOn
+    val activity = view.context.findActivity()
+    if (shouldKeepScreenOn) {
+      activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {
+      view.keepScreenOn = false
+      activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
   LaunchedEffect(Unit) {
     val activity = view.context.findActivity()
     if (activity != null) {
@@ -424,13 +462,14 @@ private fun ReaderScreenContent(
       PageViewMode.TWO_PAGES -> true
     }
 
-    val visiblePagesSet = remember(uiState.currentPage, effectiveTwoPageMode) {
+    val activeTotalPages = uiState.activeMushafTotalPages
+    val visiblePagesSet = remember(uiState.currentPage, effectiveTwoPageMode, activeTotalPages) {
       if (effectiveTwoPageMode) {
-        val rightPage = (((uiState.currentPage - 1) / 2) * 2 + 1).coerceIn(1, 604)
-        val leftPage = (rightPage + 1).coerceAtMost(604)
+        val rightPage = (((uiState.currentPage - 1) / 2) * 2 + 1).coerceIn(1, activeTotalPages)
+        val leftPage = (rightPage + 1).coerceAtMost(activeTotalPages)
         setOf(rightPage, leftPage)
       } else {
-        setOf(uiState.currentPage)
+        setOf(uiState.currentPage.coerceIn(1, activeTotalPages))
       }
     }
 
@@ -529,6 +568,7 @@ private fun ReaderScreenContent(
     if (((!isHomeOpen && !isIndexOpen && !isQiblaOpen) || hasSelectedSurah) && hasDownloadedMushaf) {
       ReaderPagerHost(
         currentPage = uiState.currentPage,
+        totalPages = activeTotalPages,
         effectiveTwoPageMode = effectiveTwoPageMode,
         backgroundTheme = uiState.backgroundTheme,
         bookmarkSet = bookmarkSet,
@@ -788,6 +828,7 @@ private fun ReaderScreenContent(
         ayahBookmarks = uiState.ayahBookmarks,
         recentPages = uiState.recentPages,
         currentPage = uiState.currentPage,
+        totalPages = activeTotalPages,
         isDarkTheme = isDarkTheme,
         activeReciterFlow = viewModel.activeReciterFlow,
         miniAudioStateFlow = viewModel.miniAudioStateFlow,
@@ -941,7 +982,7 @@ private fun ReaderScreenContent(
         effectiveTwoPageMode = effectiveTwoPageMode,
         activeMushafEdition = uiState.mushafEdition,
         activeMushafIsPdf = uiState.activeMushafIsPdf,
-        activePdfMushafLabel = uiState.pdfMushafs.firstOrNull { it.id == uiState.activePdfMushafId }?.riwayaAr,
+        activePdfMushafLabel = uiState.activePdfEntry?.riwayaAr,
         onOpenReciterDownloads = { reciter -> downloadReciterKey = reciter.key },
         onOpenReciterManager = {
           viewModel.ensureAllDownloadableRecitersLoaded()
@@ -1101,7 +1142,7 @@ private fun ReaderScreenContent(
     }
 
     if (showTajweedLegend) {
-      val activePdfEntry = uiState.pdfMushafs.firstOrNull { it.id == uiState.activePdfMushafId }
+      val activePdfEntry = uiState.activePdfEntry
       TajweedLegendSheet(
         rules = uiState.tajweedRules,
         colorsGuideSections = uiState.colorsGuideSections,
@@ -1431,6 +1472,7 @@ private fun SelectionPillAction(
 @Composable
 private fun ReaderPagerHost(
   currentPage: Int,
+  totalPages: Int,
   effectiveTwoPageMode: Boolean,
   backgroundTheme: BackgroundTheme,
   bookmarkSet: Set<Int>,
@@ -1474,27 +1516,28 @@ private fun ReaderPagerHost(
   BoxWithConstraints(modifier = modifier) {
     val availW = maxWidth
     val availH = maxHeight
+    val safeTotalPages = totalPages.coerceAtLeast(1)
 
     if (effectiveTwoPageMode) {
-      val spreadCount = 302
+      val spreadCount = ((safeTotalPages + 1) / 2).coerceAtLeast(1)
       val targetSpreadIndex = ((currentPage - 1) / 2).coerceIn(0, spreadCount - 1)
       val spreadPagerState = rememberPagerState(
         initialPage = targetSpreadIndex,
         pageCount = { spreadCount },
       )
 
-      LaunchedEffect(currentPage) {
+      LaunchedEffect(currentPage, spreadCount) {
         val expectedSpread = ((currentPage - 1) / 2).coerceIn(0, spreadCount - 1)
         if (spreadPagerState.currentPage != expectedSpread) {
           spreadPagerState.scrollToPage(expectedSpread)
         }
       }
 
-      LaunchedEffect(spreadPagerState) {
+      LaunchedEffect(spreadPagerState, safeTotalPages) {
         snapshotFlow { spreadPagerState.currentPage }
           .distinctUntilChanged()
           .collect { spreadIdx ->
-            val oddPage = (spreadIdx * 2) + 1
+            val oddPage = ((spreadIdx * 2) + 1).coerceIn(1, safeTotalPages)
             if (currentPage !in oddPage..(oddPage + 1)) {
               onPageChanged(oddPage)
             }
@@ -1518,8 +1561,8 @@ private fun ReaderPagerHost(
             .fillMaxSize()
             .testTag("mushaf_spread_pager"),
         ) { spreadIndex ->
-          val rightPage = (spreadIndex * 2) + 1
-          val leftPage = (rightPage + 1).coerceAtMost(604)
+          val rightPage = ((spreadIndex * 2) + 1).coerceIn(1, safeTotalPages)
+          val leftPage = (rightPage + 1).coerceAtMost(safeTotalPages)
           val rightState = pages[rightPage]
           val leftState = pages[leftPage]
           Row(
@@ -1570,28 +1613,34 @@ private fun ReaderPagerHost(
                   .weight(1f)
                   .fillMaxHeight(),
               )
+            } else {
+              Box(
+                modifier = Modifier
+                  .weight(1f)
+                  .fillMaxHeight(),
+              )
             }
           }
         }
       }
     } else {
       val singlePagerState = rememberPagerState(
-        initialPage = (currentPage - 1).coerceIn(0, 603),
-        pageCount = { 604 },
+        initialPage = (currentPage - 1).coerceIn(0, safeTotalPages - 1),
+        pageCount = { safeTotalPages },
       )
 
-      LaunchedEffect(currentPage) {
-        val targetIdx = (currentPage - 1).coerceIn(0, 603)
+      LaunchedEffect(currentPage, safeTotalPages) {
+        val targetIdx = (currentPage - 1).coerceIn(0, safeTotalPages - 1)
         if (singlePagerState.currentPage != targetIdx) {
           singlePagerState.scrollToPage(targetIdx)
         }
       }
 
-      LaunchedEffect(singlePagerState) {
+      LaunchedEffect(singlePagerState, safeTotalPages) {
         snapshotFlow { singlePagerState.currentPage }
           .distinctUntilChanged()
           .collect { idx ->
-            onPageChanged(idx + 1)
+            onPageChanged((idx + 1).coerceIn(1, safeTotalPages))
           }
       }
 

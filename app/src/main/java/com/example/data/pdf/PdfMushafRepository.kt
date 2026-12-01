@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.Buffer
@@ -100,11 +101,15 @@ object PdfManifestParser {
       val apiRiwayaIds = mutableListOf<Int>()
       var cropLeftPt = 0f
       var cropRightPt = 0f
+      var kind: String? = null
+      val parentIds = mutableListOf<String>()
+      var sourceAr: String? = null
+      var creditAr: String? = null
 
       reader.beginObject()
       while (reader.hasNext()) {
         when (reader.nextName()) {
-          "id" -> id = reader.nextStringOrNull().orEmpty()
+          "id" -> id = ColorsGuideParser.normalizeId(reader.nextStringOrNull())
           "order" -> order = reader.nextIntOrNull() ?: Int.MAX_VALUE
           "file" -> file = reader.nextStringOrNull().orEmpty()
           "thumb" -> thumb = reader.nextStringOrNull().orEmpty()
@@ -114,6 +119,23 @@ object PdfManifestParser {
           "sizeMB" -> sizeMB = reader.nextDoubleOrNull() ?: 0.0
           "cropLeftPt" -> cropLeftPt = reader.nextDoubleOrNull()?.toFloat() ?: 0f
           "cropRightPt" -> cropRightPt = reader.nextDoubleOrNull()?.toFloat() ?: 0f
+          "kind" -> kind = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
+          "sourceAr" -> sourceAr = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
+          "creditAr" -> creditAr = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
+          "parentIds" -> {
+            if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+              reader.beginArray()
+              while (reader.hasNext()) {
+                val pId = ColorsGuideParser.normalizeId(reader.nextStringOrNull())
+                if (pId.isNotEmpty() && pId !in parentIds) {
+                  parentIds += pId
+                }
+              }
+              reader.endArray()
+            } else {
+              reader.skipValue()
+            }
+          }
           "apiRiwayaIds" -> {
             if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
               reader.beginArray()
@@ -144,6 +166,10 @@ object PdfManifestParser {
           apiRiwayaIds = apiRiwayaIds,
           cropLeftPt = cropLeftPt,
           cropRightPt = cropRightPt,
+          kind = kind,
+          parentIds = parentIds,
+          sourceAr = sourceAr,
+          creditAr = creditAr,
         )
       }
     }
@@ -254,12 +280,29 @@ object ColorsGuideParser {
       var id = ""
       var riwayaAr = ""
       val items = ArrayList<RiwayaColorGuideItem>()
+      val notesAr = ArrayList<String>()
+      var creditAr: String? = null
 
       reader.beginObject()
       while (reader.hasNext()) {
         when (reader.nextName()) {
           "id" -> id = reader.nextRawScalarString().orEmpty()
           "riwayaAr" -> riwayaAr = reader.nextRawScalarString().orEmpty()
+          "creditAr" -> creditAr = reader.nextRawScalarString()?.takeIf { it.isNotBlank() }
+          "notesAr" -> {
+            if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+              reader.beginArray()
+              while (reader.hasNext()) {
+                val note = reader.nextRawScalarString()
+                if (!note.isNullOrBlank()) {
+                  notesAr += note
+                }
+              }
+              reader.endArray()
+            } else {
+              reader.skipValue()
+            }
+          }
           "items" -> {
             if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
               readItemsArray(reader, items)
@@ -272,11 +315,13 @@ object ColorsGuideParser {
       }
       reader.endObject()
 
-      if (riwayaAr.isNotEmpty() || items.isNotEmpty()) {
+      if (riwayaAr.isNotEmpty() || items.isNotEmpty() || notesAr.isNotEmpty()) {
         out += RiwayaColorGuideSection(
           id = id,
           riwayaAr = riwayaAr,
           items = items,
+          notesAr = notesAr,
+          creditAr = creditAr,
         )
       }
     }
@@ -296,6 +341,7 @@ object ColorsGuideParser {
       var label = ""
       var color = ""
       var styleRaw = ""
+      var descAr: String? = null
 
       reader.beginObject()
       while (reader.hasNext()) {
@@ -303,6 +349,7 @@ object ColorsGuideParser {
           "label" -> label = reader.nextRawScalarString().orEmpty()
           "color" -> color = reader.nextRawScalarString().orEmpty()
           "style" -> styleRaw = reader.nextRawScalarString().orEmpty()
+          "descAr" -> descAr = reader.nextRawScalarString()?.takeIf { it.isNotBlank() }
           else -> reader.skipValue()
         }
       }
@@ -317,6 +364,7 @@ object ColorsGuideParser {
           label = label,
           colorHex = color,
           style = style,
+          descAr = descAr,
         )
       }
     }
@@ -348,14 +396,40 @@ object ColorsGuideParser {
   }
 }
 
-class PdfMushafRepository(
-  private val context: Context,
+class PdfMushafRepository private constructor(
+  filesDir: File,
+  cacheDir: File,
   private val scope: CoroutineScope,
-  private val httpClient: OkHttpClient = QuranApiClient.okHttpClient,
+  private val httpClient: OkHttpClient,
 ) {
-  private val persistentDir = File(context.filesDir, "pdf_mushafs").apply { mkdirs() }
-  private val cachePdfDir = File(context.cacheDir, "pdf_mushafs").apply { mkdirs() }
-  private val thumbCacheDir = File(context.cacheDir, "pdf_thumbs").apply { mkdirs() }
+  constructor(
+    context: Context,
+    scope: CoroutineScope,
+    httpClient: OkHttpClient = QuranApiClient.okHttpClient,
+  ) : this(
+    filesDir = context.filesDir,
+    cacheDir = context.cacheDir,
+    scope = scope,
+    httpClient = httpClient,
+  )
+
+  @androidx.annotation.VisibleForTesting
+  internal constructor(
+    filesDir: File,
+    cacheDir: File,
+    scope: CoroutineScope,
+    httpClient: OkHttpClient = QuranApiClient.okHttpClient,
+    @Suppress("UNUSED_PARAMETER") forTesting: Boolean = true,
+  ) : this(
+    filesDir = filesDir,
+    cacheDir = cacheDir,
+    scope = scope,
+    httpClient = httpClient,
+  )
+
+  private val persistentDir = File(filesDir, "pdf_mushafs").apply { mkdirs() }
+  private val cachePdfDir = File(cacheDir, "pdf_mushafs").apply { mkdirs() }
+  private val thumbCacheDir = File(cacheDir, "pdf_thumbs").apply { mkdirs() }
   private val manifestCacheFile = File(persistentDir, "manifest.json")
   private val colorsGuideCacheFile = File(persistentDir, "colors_guide.json")
 
@@ -515,7 +589,12 @@ class PdfMushafRepository(
       }
 
       val url = "${MUSHAF_BASE_URL}manifest.json"
-      val req = Request.Builder().url(url).header("Accept", "application/json").build()
+      val req = Request.Builder()
+        .url(url)
+        .cacheControl(CacheControl.FORCE_NETWORK)
+        .header("Cache-Control", "no-cache")
+        .header("Accept", "application/json")
+        .build()
       val fetchedRaw = try {
         httpClient.newCall(req).execute().use { resp ->
           if (!resp.isSuccessful) {
@@ -573,7 +652,12 @@ class PdfMushafRepository(
     runCatching {
       val cachedData = readCachedColorsGuideOrNull()
       val url = "${MUSHAF_BASE_URL}colors_guide.json"
-      val req = Request.Builder().url(url).header("Accept", "application/json").build()
+      val req = Request.Builder()
+        .url(url)
+        .cacheControl(CacheControl.FORCE_NETWORK)
+        .header("Cache-Control", "no-cache")
+        .header("Accept", "application/json")
+        .build()
       val fetchedRaw = try {
         httpClient.newCall(req).execute().use { resp ->
           if (!resp.isSuccessful) {

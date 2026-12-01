@@ -398,42 +398,105 @@ fun TajweedLegendSheet(
                         .fillMaxWidth()
                         .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                     ) {
+                      if (section.notesAr.isNotEmpty()) {
+                        Surface(
+                          shape = RoundedCornerShape(10.dp),
+                          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
+                          modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .testTag("colors_guide_notes_${section.id}"),
+                        ) {
+                          Column(
+                            modifier = Modifier
+                              .fillMaxWidth()
+                              .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                          ) {
+                            section.notesAr.forEach { note ->
+                              Text(
+                                text = "• $note",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              )
+                            }
+                          }
+                        }
+                      }
+
                       section.items.forEachIndexed { itemIdx, item ->
                         val fallbackColor = MaterialTheme.colorScheme.primary
                         val swatch = remember(item.colorHex, fallbackColor) {
                           parseGuideColorOrNull(item.colorHex) ?: fallbackColor
                         }
+                        val hasDesc = !item.descAr.isNullOrBlank()
 
                         Row(
                           modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp),
-                          verticalAlignment = Alignment.CenterVertically,
+                          verticalAlignment = if (hasDesc) Alignment.Top else Alignment.CenterVertically,
                         ) {
+                          val swatchModifier = Modifier
+                            .then(if (hasDesc) Modifier.padding(top = 4.dp) else Modifier)
+                            .size(18.dp)
                           if (item.style == ColorSwatchStyle.RING) {
                             Box(
-                              modifier = Modifier
-                                .size(18.dp)
+                              modifier = swatchModifier
                                 .border(width = 2.dp, color = swatch, shape = CircleShape),
                             )
                           } else {
                             Box(
-                              modifier = Modifier
-                                .size(18.dp)
+                              modifier = swatchModifier
                                 .background(swatch, CircleShape),
                             )
                           }
                           Spacer(Modifier.width(12.dp))
-                          Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                          )
+                          if (hasDesc) {
+                            Column(
+                              modifier = Modifier.weight(1f),
+                              verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                              Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                              )
+                              Text(
+                                text = item.descAr.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              )
+                            }
+                          } else {
+                            Text(
+                              text = item.label,
+                              style = MaterialTheme.typography.bodyMedium,
+                              color = MaterialTheme.colorScheme.onSurface,
+                              modifier = Modifier.weight(1f),
+                            )
+                          }
                         }
                         if (itemIdx < section.items.lastIndex) {
                           HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         }
+                      }
+
+                      if (!section.creditAr.isNullOrBlank()) {
+                        if (section.items.isNotEmpty() || section.notesAr.isNotEmpty()) {
+                          HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                          )
+                        }
+                        Text(
+                          text = section.creditAr,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("colors_guide_credit_${section.id}"),
+                        )
                       }
                     }
                   }

@@ -17,7 +17,17 @@ data class PdfMushafEntry(
   val apiRiwayaIds: List<Int>,
   val cropLeftPt: Float = 0f,
   val cropRightPt: Float = 0f,
-)
+  val kind: String? = null,
+  val parentIds: List<String> = emptyList(),
+  val sourceAr: String? = null,
+  val creditAr: String? = null,
+) {
+  val isVariant: Boolean
+    get() = kind.equals("variant", ignoreCase = true)
+
+  val isCombined: Boolean
+    get() = kind.equals("combined", ignoreCase = true)
+}
 
 @Immutable
 data class PdfLineStripFraction(
@@ -65,6 +75,7 @@ data class RiwayaColorGuideItem(
   val label: String,
   val colorHex: String,
   val style: ColorSwatchStyle = ColorSwatchStyle.FILLED,
+  val descAr: String? = null,
 )
 
 @Immutable
@@ -72,6 +83,8 @@ data class RiwayaColorGuideSection(
   val id: String,
   val riwayaAr: String,
   val items: List<RiwayaColorGuideItem>,
+  val notesAr: List<String> = emptyList(),
+  val creditAr: String? = null,
 )
 
 @Immutable
