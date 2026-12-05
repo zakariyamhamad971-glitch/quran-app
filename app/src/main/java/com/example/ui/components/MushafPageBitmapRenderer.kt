@@ -22,6 +22,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.pdf.PdfRenderedPageBitmap
 import com.example.data.prefs.BackgroundTheme
+import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.quran.MushafEdition
 import com.example.data.quran.MushafLine
 import com.example.data.quran.MushafPageData
@@ -52,6 +53,9 @@ data class PageRenderSpec(
   val globalIntroFontSp: Float? = null,
   val globalBodyFontSp: Float? = null,
   val hideHeaderMetadata: Boolean = false,
+  val pageNumberOffset: Int = 0,
+  val isExtendedDirectPdf: Boolean = false,
+  val extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
 ) {
   val isValid: Boolean
     get() = widthPx > 32 && heightPx > 32 && density > 0f
@@ -80,6 +84,9 @@ data class PageBitmapKey(
   val isPreview: Boolean = false,
   val usesTagFallbackTajweed: Boolean = false,
   val hideHeaderMetadata: Boolean = false,
+  val pageNumberOffset: Int = 0,
+  val isExtendedDirectPdf: Boolean = false,
+  val extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
 )
 
 data class TextBodyLayoutMetrics(
@@ -131,6 +138,9 @@ data class PdfPageOverlayData(
   val bodyBottomPx: Float,
   val topSurah: SurahMeta?,
   val segmentation: com.example.data.pdf.PdfPageSegmentation,
+  val isExtendedDirectPdf: Boolean = false,
+  val pageNumberOffset: Int = 0,
+  val pageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
 )
 
 data class PdfPageLayoutMetrics(
@@ -488,6 +498,13 @@ class MushafPageBitmapRenderer(
       isPreview = isPreview,
       usesTagFallbackTajweed = usesTagFallbackTajweed,
       hideHeaderMetadata = spec.isPdfMode && spec.hideHeaderMetadata,
+      pageNumberOffset = if (spec.isPdfMode) spec.pageNumberOffset else 0,
+      isExtendedDirectPdf = spec.isPdfMode && spec.isExtendedDirectPdf,
+      extendedPdfPageSizeMode = if (spec.isPdfMode && spec.isExtendedDirectPdf) {
+        spec.extendedPdfPageSizeMode
+      } else {
+        ExtendedPdfPageSizeMode.FIT_WIDTH
+      },
     )
 
   private fun ensureCacheCapacityFor(spec: PageRenderSpec) {
@@ -551,7 +568,7 @@ class MushafPageBitmapRenderer(
       typeface = amiriBold
       textSize = minOf(sp(8.2f), dp(10.5f))
     }
-    val pageNumText = toArabicIndicDigits(pageNumber)
+    val pageNumText = toArabicIndicDigits(pageNumber + spec.pageNumberOffset)
     val pageNumBounds = Rect()
     footerBadgePaint.getTextBounds(pageNumText, 0, pageNumText.length, pageNumBounds)
     val footerBadgeFm = footerBadgePaint.fontMetrics
@@ -998,7 +1015,7 @@ class MushafPageBitmapRenderer(
       textSize = minOf(sp(8.2f), dp(10.5f))
       color = headerTintInt
     }
-    val pageNumText = toArabicIndicDigits(pageNumber)
+    val pageNumText = toArabicIndicDigits(pageNumber + spec.pageNumberOffset)
     val pageNumBounds = Rect()
     footerBadgePaint.getTextBounds(pageNumText, 0, pageNumText.length, pageNumBounds)
     val footerBadgeFm = footerBadgePaint.fontMetrics
@@ -1118,6 +1135,48 @@ class MushafPageBitmapRenderer(
   ): RenderedMushafPage {
     val w = spec.widthPx.coerceAtLeast(1)
     val h = spec.heightPx.coerceAtLeast(1)
+    if (spec.isExtendedDirectPdf) {
+      val dummyBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+      return RenderedMushafPage(
+        pageNumber = pageNumber,
+        widthPx = w,
+        heightPx = h,
+        byteCount = renderedPdf.bitmap.allocationByteCount,
+        imageBitmap = dummyBitmap.asImageBitmap(),
+        verseHighlightRects = emptyMap(),
+        rosetteSlotsByVerse = emptyMap(),
+        wordHitBoxes = WordHitBoxes(
+          count = 0,
+          lefts = FloatArray(0),
+          tops = FloatArray(0),
+          rights = FloatArray(0),
+          bottoms = FloatArray(0),
+          verseKeys = emptyArray(),
+          codeV2Lines = emptyArray(),
+        ),
+        pdfContent = PdfPageOverlayData(
+          pdfBitmap = renderedPdf.bitmap.asImageBitmap(),
+          bmpWidthPx = renderedPdf.croppedWidthPx,
+          bmpHeightPx = renderedPdf.croppedHeightPx,
+          topBandEndY = renderedPdf.topBandEndY,
+          bottomBandStartY = renderedPdf.bottomBandStartY,
+          textSrcLeft = renderedPdf.textBounds.left,
+          textSrcTop = renderedPdf.textBounds.top,
+          textSrcRight = renderedPdf.textBounds.right,
+          textSrcBottom = renderedPdf.textBounds.bottom,
+          bodyLeftPx = 0f,
+          bodyTopPx = 0f,
+          bodyRightPx = w.toFloat(),
+          bodyBottomPx = h.toFloat(),
+          topSurah = topSurah,
+          segmentation = renderedPdf.segmentation,
+          isExtendedDirectPdf = true,
+          pageNumberOffset = spec.pageNumberOffset,
+          pageSizeMode = spec.extendedPdfPageSizeMode,
+        ),
+        isPreview = isPreview,
+      )
+    }
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 

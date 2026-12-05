@@ -83,6 +83,7 @@ import com.example.data.audio.SurahDownloadStatus
 import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
 import com.example.data.prefs.BackgroundTheme
+import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
 import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafEdition
@@ -159,6 +160,9 @@ fun SettingsSheet(
   isBetaChannelEnabled: Boolean = false,
   onUnlockBetaChannel: () -> Unit = {},
   onToggleBetaChannel: (Boolean) -> Unit = {},
+  isExtendedQiraatMushaf: Boolean = false,
+  extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
+  onSelectExtendedPdfPageSizeMode: (ExtendedPdfPageSizeMode) -> Unit = {},
 ) {
   BackHandler(onBack = onDismiss)
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -367,38 +371,83 @@ fun SettingsSheet(
         }
       }
 
-      // Page view mode
+      // Page view mode (standard mushafs) or Page size mode (extended qira'at mushafs 21-30)
       item(key = "page_view_mode") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = "عرض الصفحات",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            EditionChoiceCard(
-              title = "صفحة واحدة",
-              subtitle = "عرض صفحة كاملة متناسبة في المنتصف",
-              selected = !effectiveTwoPageMode,
-              enabled = true,
-              onClick = { onSelectPageViewMode(PageViewMode.SINGLE) },
-              modifier = Modifier
-                .weight(1f)
-                .testTag("settings_page_mode_single"),
+        if (isExtendedQiraatMushaf) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = "حجم الصفحة",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
             )
-            EditionChoiceCard(
-              title = "صفحتان",
-              subtitle = "عرض صفحتين متقابلتين كالمصحف المطبوع",
-              selected = effectiveTwoPageMode,
-              enabled = true,
-              onClick = { onSelectPageViewMode(PageViewMode.TWO_PAGES) },
-              modifier = Modifier
-                .weight(1f)
-                .testTag("settings_page_mode_two"),
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              EditionChoiceCard(
+                title = ExtendedPdfPageSizeMode.FIT_WIDTH.labelAr,
+                subtitle = "ملء العرض مع تمرير عمودي",
+                selected = extendedPdfPageSizeMode == ExtendedPdfPageSizeMode.FIT_WIDTH,
+                enabled = true,
+                onClick = { onSelectExtendedPdfPageSizeMode(ExtendedPdfPageSizeMode.FIT_WIDTH) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("settings_extended_page_size_fit_width"),
+              )
+              EditionChoiceCard(
+                title = ExtendedPdfPageSizeMode.LARGER.labelAr,
+                subtitle = "تكبير الخط مع التمرير",
+                selected = extendedPdfPageSizeMode == ExtendedPdfPageSizeMode.LARGER,
+                enabled = true,
+                onClick = { onSelectExtendedPdfPageSizeMode(ExtendedPdfPageSizeMode.LARGER) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("settings_extended_page_size_larger"),
+              )
+              EditionChoiceCard(
+                title = ExtendedPdfPageSizeMode.FIT_SCREEN.labelAr,
+                subtitle = "عرض الصفحة كاملة",
+                selected = extendedPdfPageSizeMode == ExtendedPdfPageSizeMode.FIT_SCREEN,
+                enabled = true,
+                onClick = { onSelectExtendedPdfPageSizeMode(ExtendedPdfPageSizeMode.FIT_SCREEN) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("settings_extended_page_size_fit_screen"),
+              )
+            }
+          }
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = "عرض الصفحات",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
             )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              EditionChoiceCard(
+                title = "صفحة واحدة",
+                subtitle = "عرض صفحة كاملة متناسبة في المنتصف",
+                selected = !effectiveTwoPageMode,
+                enabled = true,
+                onClick = { onSelectPageViewMode(PageViewMode.SINGLE) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("settings_page_mode_single"),
+              )
+              EditionChoiceCard(
+                title = "صفحتان",
+                subtitle = "عرض صفحتين متقابلتين كالمصحف المطبوع",
+                selected = effectiveTwoPageMode,
+                enabled = true,
+                onClick = { onSelectPageViewMode(PageViewMode.TWO_PAGES) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("settings_page_mode_two"),
+              )
+            }
           }
         }
       }

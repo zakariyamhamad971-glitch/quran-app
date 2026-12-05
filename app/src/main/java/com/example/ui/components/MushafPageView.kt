@@ -7,14 +7,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -30,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -37,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,21 +72,26 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.prefs.BackgroundTheme
+import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.quran.MushafEdition
 import com.example.data.quran.SurahMeta
+import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatGold
 import com.example.ui.theme.QabasatNightGold
 import com.example.viewmodel.PageLoadState
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -298,6 +310,7 @@ fun MushafPageFrame(
   onSelectionBoundsChanged: (pageNumber: Int, rectInRoot: PageSelectionRootRect?) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
   isPdfMode: Boolean = false,
+  pageNumberOffset: Int = 0,
 ) {
   val effectiveDark = isDarkTheme || backgroundTheme == BackgroundTheme.BLACK
   val pdfColorFilter = remember(isPdfMode, effectiveDark) {
@@ -358,7 +371,7 @@ fun MushafPageFrame(
               )
               Spacer(Modifier.height(8.dp))
               Text(
-                text = "صفحة ${toArabicIndicDigits(pageNumber)}",
+                text = "صفحة ${toArabicIndicDigits(pageNumber + pageNumberOffset)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = mutedInk,
               )
@@ -401,8 +414,22 @@ fun MushafPageFrame(
         is PageLoadState.Ready -> {
           val rendered = pageState.renderedPage
           val pdfContent = rendered.pdfContent
-          val density = LocalDensity.current
-          BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+          if (pdfContent != null && pdfContent.isExtendedDirectPdf) {
+            ExtendedDirectPdfPageCard(
+              pageNumber = pageNumber,
+              pdfContent = pdfContent,
+              paperColor = paperColor,
+              goldColor = goldColor,
+              headerTint = headerTint,
+              mutedInk = mutedInk,
+              isBookmarked = isBookmarked,
+              pdfColorFilter = pdfColorFilter,
+              onToggleBookmark = onToggleBookmark,
+              onNonWordTapped = onNonWordTapped,
+            )
+          } else {
+            val density = LocalDensity.current
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val pdfLayout = remember(pdfContent, containerW, containerH, rendered.widthPx, rendered.heightPx, density.density) {
@@ -795,7 +822,222 @@ fun MushafPageFrame(
                 modifier = Modifier.size(13.dp),
               )
             }
+            }
           }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ExtendedDirectPdfPageCard(
+  pageNumber: Int,
+  pdfContent: PdfPageOverlayData,
+  paperColor: Color,
+  goldColor: Color,
+  headerTint: Color,
+  mutedInk: Color,
+  isBookmarked: Boolean,
+  pdfColorFilter: ColorFilter?,
+  onToggleBookmark: () -> Unit,
+  onNonWordTapped: () -> Unit,
+) {
+  var pinchScale by remember(pageNumber, pdfContent.pageSizeMode) { mutableFloatStateOf(1f) }
+  var panOffsetX by remember(pageNumber, pdfContent.pageSizeMode) { mutableFloatStateOf(0f) }
+  var scrollY by remember(pageNumber, pdfContent.pageSizeMode) { mutableFloatStateOf(0f) }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(horizontal = 4.dp, vertical = 4.dp)
+      .background(paperColor, RoundedCornerShape(4.dp))
+      .border(1.dp, goldColor.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+      .clip(RoundedCornerShape(4.dp)),
+  ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      BoxWithConstraints(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .clipToBounds(),
+      ) {
+        val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val bmpW = pdfContent.bmpWidthPx.toFloat().coerceAtLeast(1f)
+        val bmpH = pdfContent.bmpHeightPx.toFloat().coerceAtLeast(1f)
+
+        val (baseW, baseH) = remember(viewportW, viewportH, bmpW, bmpH, pdfContent.pageSizeMode) {
+          when (pdfContent.pageSizeMode) {
+            ExtendedPdfPageSizeMode.FIT_WIDTH -> {
+              viewportW to (viewportW * (bmpH / bmpW))
+            }
+            ExtendedPdfPageSizeMode.LARGER -> {
+              val w = viewportW * 1.32f
+              w to (w * (bmpH / bmpW))
+            }
+            ExtendedPdfPageSizeMode.FIT_SCREEN -> {
+              val s = minOf(viewportW / bmpW, viewportH / bmpH)
+              (bmpW * s) to (bmpH * s)
+            }
+          }
+        }
+
+        val drawW = (baseW * pinchScale).coerceAtLeast(1f)
+        val drawH = (baseH * pinchScale).coerceAtLeast(1f)
+        val maxAbsPanX = ((drawW - viewportW) * 0.5f).coerceAtLeast(0f)
+        val maxScrollY = (drawH - viewportH).coerceAtLeast(0f)
+
+        val clampedPanX = panOffsetX.coerceIn(-maxAbsPanX, maxAbsPanX)
+        val clampedScrollY = scrollY.coerceIn(0f, maxScrollY)
+        LaunchedEffect(maxAbsPanX, maxScrollY) {
+          if (panOffsetX != clampedPanX) panOffsetX = clampedPanX
+          if (scrollY != clampedScrollY) scrollY = clampedScrollY
+        }
+
+        val leftOffset = (viewportW - drawW) * 0.5f + clampedPanX
+        val topOffset = if (drawH <= viewportH) {
+          (viewportH - drawH) * 0.5f
+        } else {
+          -clampedScrollY
+        }
+
+        Canvas(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(pageNumber, onNonWordTapped) {
+              detectTapGestures(
+                onDoubleTap = {
+                  if (pinchScale > 1.05f) {
+                    pinchScale = 1f
+                    panOffsetX = 0f
+                    scrollY = 0f
+                  } else {
+                    pinchScale = 1.75f
+                  }
+                },
+                onTap = { onNonWordTapped() },
+              )
+            }
+            .pointerInput(pageNumber, baseW, baseH, viewportW, viewportH) {
+              awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val touchSlop = viewConfiguration.touchSlop
+                var pastSlop = false
+                var totalDelta = Offset.Zero
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val pressed = event.changes.filter { it.pressed }
+                  if (pressed.isEmpty()) break
+
+                  val curDrawW = (baseW * pinchScale).coerceAtLeast(1f)
+                  val curDrawH = (baseH * pinchScale).coerceAtLeast(1f)
+                  val curMaxAbsPanX = ((curDrawW - viewportW) * 0.5f).coerceAtLeast(0f)
+                  val curMaxScrollY = (curDrawH - viewportH).coerceAtLeast(0f)
+
+                  if (pressed.size >= 2) {
+                    val zoomChange = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    val newScale = (pinchScale * zoomChange).coerceIn(1f, 3f)
+                    pinchScale = newScale
+
+                    val nextDrawW = (baseW * newScale).coerceAtLeast(1f)
+                    val nextDrawH = (baseH * newScale).coerceAtLeast(1f)
+                    val nextMaxPanX = ((nextDrawW - viewportW) * 0.5f).coerceAtLeast(0f)
+                    val nextMaxScrollY = (nextDrawH - viewportH).coerceAtLeast(0f)
+
+                    panOffsetX = (panOffsetX + pan.x).coerceIn(-nextMaxPanX, nextMaxPanX)
+                    scrollY = (scrollY - pan.y).coerceIn(0f, nextMaxScrollY)
+                    event.changes.forEach { it.consume() }
+                    pastSlop = true
+                  } else {
+                    val ch = pressed.firstOrNull { it.id == down.id } ?: pressed.first()
+                    val delta = ch.position - ch.previousPosition
+                    if (!pastSlop) {
+                      totalDelta += delta
+                      if (totalDelta.getDistance() > touchSlop) {
+                        pastSlop = true
+                      }
+                    }
+                    if (pastSlop) {
+                      val verticalDominant = curMaxScrollY > 1f && abs(delta.y) >= abs(delta.x)
+                      if (verticalDominant) {
+                        scrollY = (scrollY - delta.y).coerceIn(0f, curMaxScrollY)
+                        ch.consume()
+                      } else if (curMaxAbsPanX > 1f) {
+                        val nextPanX = (panOffsetX + delta.x).coerceIn(-curMaxAbsPanX, curMaxAbsPanX)
+                        val consumedX = nextPanX != panOffsetX
+                        panOffsetX = nextPanX
+                        if (consumedX) {
+                          ch.consume()
+                        } else if (curMaxScrollY > 1f && abs(delta.y) > 0.5f) {
+                          scrollY = (scrollY - delta.y).coerceIn(0f, curMaxScrollY)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            .testTag("mushaf_page_canvas_$pageNumber"),
+        ) {
+          drawImage(
+            image = pdfContent.pdfBitmap,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(pdfContent.bmpWidthPx, pdfContent.bmpHeightPx),
+            dstOffset = IntOffset(leftOffset.roundToInt(), topOffset.roundToInt()),
+            dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1)),
+            filterQuality = FilterQuality.High,
+            colorFilter = pdfColorFilter,
+          )
+        }
+      }
+
+      // Slim footer bar matching the card aesthetic with printed page number and bookmark toggle
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(28.dp)
+          .padding(horizontal = 10.dp),
+      ) {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .align(Alignment.CenterStart)
+            .size(width = 32.dp, height = 20.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(
+              role = Role.Button,
+              onClick = onToggleBookmark,
+            )
+            .testTag("bookmark_page_$pageNumber"),
+        ) {
+          Icon(
+            imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+            contentDescription = "علامة مرجعية للصفحة",
+            tint = if (isBookmarked) goldColor else mutedInk,
+            modifier = Modifier.size(14.dp),
+          )
+        }
+
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .align(Alignment.Center)
+            .background(goldColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+            .border(0.75.dp, goldColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .testTag("extended_pdf_page_number_pill_$pageNumber"),
+        ) {
+          Text(
+            text = toArabicIndicDigits(pageNumber + pdfContent.pageNumberOffset),
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontFamily = AmiriFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.sp,
+            ),
+            color = headerTint,
+          )
         }
       }
     }

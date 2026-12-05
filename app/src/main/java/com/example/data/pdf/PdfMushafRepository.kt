@@ -105,6 +105,8 @@ object PdfManifestParser {
       val parentIds = mutableListOf<String>()
       var sourceAr: String? = null
       var creditAr: String? = null
+      var pageNumberOffset = 0
+      val surahStartPages = mutableListOf<Int>()
 
       reader.beginObject()
       while (reader.hasNext()) {
@@ -122,6 +124,19 @@ object PdfManifestParser {
           "kind" -> kind = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
           "sourceAr" -> sourceAr = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
           "creditAr" -> creditAr = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
+          "pageNumberOffset" -> pageNumberOffset = reader.nextIntOrNull() ?: 0
+          "surahStartPages" -> {
+            if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+              reader.beginArray()
+              while (reader.hasNext()) {
+                val p = reader.nextIntOrNull()
+                if (p != null) surahStartPages += p
+              }
+              reader.endArray()
+            } else {
+              reader.skipValue()
+            }
+          }
           "parentIds" -> {
             if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
               reader.beginArray()
@@ -170,6 +185,8 @@ object PdfManifestParser {
           parentIds = parentIds,
           sourceAr = sourceAr,
           creditAr = creditAr,
+          pageNumberOffset = pageNumberOffset,
+          surahStartPages = surahStartPages,
         )
       }
     }

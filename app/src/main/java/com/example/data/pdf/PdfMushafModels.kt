@@ -21,6 +21,8 @@ data class PdfMushafEntry(
   val parentIds: List<String> = emptyList(),
   val sourceAr: String? = null,
   val creditAr: String? = null,
+  val pageNumberOffset: Int = 0,
+  val surahStartPages: List<Int> = emptyList(),
 ) {
   val isVariant: Boolean
     get() = kind.equals("variant", ignoreCase = true)
@@ -30,6 +32,46 @@ data class PdfMushafEntry(
 
   val isExtendedQiraatMushaf: Boolean
     get() = isVariant || isCombined || (id.trim().toIntOrNull()?.let { it >= 21 } == true)
+
+  val effectivePageNumberOffset: Int
+    get() = if (isExtendedQiraatMushaf) pageNumberOffset else 0
+
+  fun displayPageNumber(pageIndex: Int): Int =
+    pageIndex + effectivePageNumberOffset
+
+  fun pageIndexFromDisplayNumber(typedDisplayNumber: Int): Int? {
+    val safePages = pages.coerceAtLeast(1)
+    val idx = typedDisplayNumber - effectivePageNumberOffset
+    return idx.takeIf { it in 1..safePages }
+  }
+
+  fun hasValidSurahStartPages(): Boolean {
+    val safePages = pages.coerceAtLeast(1)
+    return surahStartPages.size == 114 && surahStartPages.all { it in 1..safePages }
+  }
+
+  fun surahStartPageOrNull(surahNumber: Int): Int? {
+    if (!hasValidSurahStartPages() || surahNumber !in 1..114) return null
+    return surahStartPages[surahNumber - 1]
+  }
+}
+
+@Immutable
+data class PdfVerticalTrimPlan(
+  val topSectionEndFraction: Float = 1f,
+  val hasBottomPageNumber: Boolean = false,
+  val bottomBandStartFraction: Float = 1f,
+  val bottomBandEndFraction: Float = 1f,
+  val hasCollapsedGap: Boolean = false,
+) {
+  val effectiveHeightFraction: Float
+    get() = if (hasBottomPageNumber && hasCollapsedGap) {
+      (topSectionEndFraction + (bottomBandEndFraction - bottomBandStartFraction)).coerceIn(0.05f, 1f)
+    } else if (hasBottomPageNumber) {
+      bottomBandEndFraction.coerceIn(0.05f, 1f)
+    } else {
+      topSectionEndFraction.coerceIn(0.05f, 1f)
+    }
 }
 
 @Immutable

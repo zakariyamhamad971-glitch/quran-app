@@ -120,6 +120,7 @@ fun PrayerHomeScreen(
   currentPage: Int,
   isDarkTheme: Boolean,
   hideLastReadSurah: Boolean = false,
+  pageNumberOffset: Int = 0,
   onToggleTheme: () -> Unit,
   onOpenMushafIndex: () -> Unit,
   onResumeReader: () -> Unit,
@@ -246,6 +247,7 @@ fun PrayerHomeScreen(
               MushafHomeTile(
                 lastReadSurahName = lastReadSurahName,
                 currentPage = currentPage,
+                pageNumberOffset = pageNumberOffset,
                 isDarkTheme = isDarkTheme,
                 onOpenIndex = onOpenMushafIndex,
                 onResumeReader = onResumeReader,
@@ -293,6 +295,7 @@ fun PrayerHomeScreen(
             MushafHomeTile(
               lastReadSurahName = lastReadSurahName,
               currentPage = currentPage,
+              pageNumberOffset = pageNumberOffset,
               isDarkTheme = isDarkTheme,
               onOpenIndex = onOpenMushafIndex,
               onResumeReader = onResumeReader,
@@ -1290,6 +1293,7 @@ private fun LocationSetupPrompt(
 private fun MushafHomeTile(
   lastReadSurahName: String?,
   currentPage: Int,
+  pageNumberOffset: Int = 0,
   isDarkTheme: Boolean,
   onOpenIndex: () -> Unit,
   onResumeReader: () -> Unit,
@@ -1305,7 +1309,7 @@ private fun MushafHomeTile(
     QabasatDeepGreen.copy(alpha = 0.25f)
   }
 
-  val pageStr = PrayerFormatters.toArabicIndicDigits(currentPage)
+  val pageStr = PrayerFormatters.toArabicIndicDigits(currentPage + pageNumberOffset)
   val lastReadLabel = if (!lastReadSurahName.isNullOrBlank()) {
     "آخر قراءة: سورة $lastReadSurahName • ص $pageStr"
   } else {

@@ -128,6 +128,7 @@ import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerType
 import com.example.data.prayer.buildAlarmConfigForMuezzinRecording
 import com.example.data.prefs.BackgroundTheme
+import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
 import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafEdition
@@ -194,6 +195,19 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
   else -> null
 }
 
+internal fun resolveEffectiveTwoPageMode(
+  pageViewMode: PageViewMode,
+  isLandscape: Boolean,
+  isExtendedQiraatMushaf: Boolean,
+): Boolean {
+  if (isExtendedQiraatMushaf) return false
+  return when (pageViewMode) {
+    PageViewMode.AUTO -> isLandscape
+    PageViewMode.SINGLE -> false
+    PageViewMode.TWO_PAGES -> true
+  }
+}
+
 @Composable
 fun ReaderScreen(
   viewModel: QabasatViewModel,
@@ -222,6 +236,9 @@ private fun ReaderScreenContent(
   val coroutineScope = rememberCoroutineScope()
   val isDarkTheme = uiState.isDarkMode
   val surahsById = remember(uiState.surahs) { uiState.surahs.associateBy { it.id } }
+  val effectiveSurahsById = remember(uiState.effectiveIndexSurahs) {
+    uiState.effectiveIndexSurahs.associateBy { it.id }
+  }
   val bookmarkSet = remember(uiState.bookmarks) { uiState.bookmarks.toHashSet() }
   val ayahBookmarkKeySet = remember(uiState.ayahBookmarks) {
     uiState.ayahBookmarks.mapTo(HashSet()) { it.verseKey }
@@ -462,11 +479,11 @@ private fun ReaderScreenContent(
     val rootWidthPx = with(density) { maxWidth.toPx() }
     val rootHeightPx = with(density) { maxHeight.toPx() }
     val isLandscape = maxWidth > maxHeight
-    val effectiveTwoPageMode = when (uiState.pageViewMode) {
-      PageViewMode.AUTO -> isLandscape
-      PageViewMode.SINGLE -> false
-      PageViewMode.TWO_PAGES -> true
-    }
+    val effectiveTwoPageMode = resolveEffectiveTwoPageMode(
+      pageViewMode = uiState.pageViewMode,
+      isLandscape = isLandscape,
+      isExtendedQiraatMushaf = uiState.suppressMadinahMetadataForActivePdf,
+    )
 
     val activeTotalPages = uiState.activeMushafTotalPages
     val visiblePagesSet = remember(uiState.currentPage, effectiveTwoPageMode, activeTotalPages) {
@@ -586,6 +603,8 @@ private fun ReaderScreenContent(
         bookmarkSet = bookmarkSet,
         isDarkTheme = isDarkTheme,
         isPdfMode = uiState.activeMushafIsPdf,
+        isExtendedDirectPdf = uiState.suppressMadinahMetadataForActivePdf,
+        pageNumberOffset = uiState.activePageNumberOffset,
         settledAvailWidthDp = maxWidth,
         settledAvailHeightDp = maxHeight.coerceAtLeast(1.dp),
         pagesStateFlow = viewModel.pagesState,
@@ -619,6 +638,7 @@ private fun ReaderScreenContent(
           isDarkTheme = isDarkTheme,
           effectiveTwoPageMode = effectiveTwoPageMode,
           isCompactWidth = maxWidth < 560.dp,
+          showPageViewSwitcher = !uiState.suppressMadinahMetadataForActivePdf,
           onSelectPageViewMode = remember(viewModel) { { mode -> viewModel.setPageViewMode(mode) } },
           onOpenIndex = openIndexOrDownload,
           onOpenMushafsManager = remember(viewModel) {
@@ -772,6 +792,7 @@ private fun ReaderScreenContent(
                 prayerViewModel = prayerViewModel,
                 surahs = uiState.surahs,
                 currentPage = uiState.currentPage,
+                pageNumberOffset = uiState.activePageNumberOffset,
                 isDarkTheme = isDarkTheme,
                 hideLastReadSurah = uiState.suppressMadinahMetadataForActivePdf,
                 onToggleTheme = { viewModel.toggleDarkMode() },
@@ -808,6 +829,7 @@ private fun ReaderScreenContent(
                 prayerViewModel = prayerViewModel,
                 surahs = uiState.surahs,
                 currentPage = uiState.currentPage,
+                pageNumberOffset = uiState.activePageNumberOffset,
                 isDarkTheme = isDarkTheme,
                 hideLastReadSurah = uiState.suppressMadinahMetadataForActivePdf,
                 onToggleTheme = { viewModel.toggleDarkMode() },
@@ -833,7 +855,7 @@ private fun ReaderScreenContent(
 
     if (isIndexOpen) {
       FullScreenQuranIndex(
-        surahs = uiState.surahs,
+        surahs = uiState.effectiveIndexSurahs,
         juzs = uiState.juzs,
         juzsLoading = uiState.juzsLoading,
         juzQuarters = uiState.juzQuarters,
@@ -845,6 +867,8 @@ private fun ReaderScreenContent(
         totalPages = activeTotalPages,
         isDarkTheme = isDarkTheme,
         hidePageMadinahMetadata = uiState.suppressMadinahMetadataForActivePdf,
+        hideSurahList = uiState.hideIndexSurahList,
+        pageNumberOffset = uiState.activePageNumberOffset,
         activeReciterFlow = viewModel.activeReciterFlow,
         miniAudioStateFlow = viewModel.miniAudioStateFlow,
         audioStateFlow = viewModel.audioState,
@@ -876,7 +900,7 @@ private fun ReaderScreenContent(
           viewModel.jumpToVerse(key, page)
         },
         onPlaySurah = { surahId ->
-          val targetPage = surahsById[surahId]?.startPage ?: uiState.currentPage
+          val targetPage = effectiveSurahsById[surahId]?.startPage ?: uiState.currentPage
           hasSelectedSurah = true
           isHomeOpen = false
           isIndexOpen = false
@@ -998,6 +1022,9 @@ private fun ReaderScreenContent(
         activeMushafEdition = uiState.mushafEdition,
         activeMushafIsPdf = uiState.activeMushafIsPdf,
         activePdfMushafLabel = uiState.activePdfEntry?.riwayaAr,
+        isExtendedQiraatMushaf = uiState.suppressMadinahMetadataForActivePdf,
+        extendedPdfPageSizeMode = uiState.extendedPdfPageSizeMode,
+        onSelectExtendedPdfPageSizeMode = { mode -> viewModel.setExtendedPdfPageSizeMode(mode) },
         onOpenReciterDownloads = { reciter -> downloadReciterKey = reciter.key },
         onOpenReciterManager = {
           viewModel.ensureAllDownloadableRecitersLoaded()
@@ -1496,6 +1523,8 @@ private fun ReaderPagerHost(
   bookmarkSet: Set<Int>,
   isDarkTheme: Boolean,
   isPdfMode: Boolean,
+  isExtendedDirectPdf: Boolean = false,
+  pageNumberOffset: Int = 0,
   settledAvailWidthDp: Dp,
   settledAvailHeightDp: Dp,
   pagesStateFlow: StateFlow<Map<Int, PageLoadState>>,
@@ -1515,9 +1544,16 @@ private fun ReaderPagerHost(
   val pages by pagesStateFlow.collectAsStateWithLifecycle()
   val density = LocalDensity.current
 
-  val (settledSlotW, settledSlotH) = remember(effectiveTwoPageMode, settledAvailWidthDp, settledAvailHeightDp) {
+  val (settledSlotW, settledSlotH) = remember(
+    effectiveTwoPageMode,
+    isExtendedDirectPdf,
+    settledAvailWidthDp,
+    settledAvailHeightDp,
+  ) {
     if (effectiveTwoPageMode) {
       (settledAvailWidthDp / 2f).coerceAtLeast(1.dp) to settledAvailHeightDp.coerceAtLeast(1.dp)
+    } else if (isExtendedDirectPdf) {
+      settledAvailWidthDp.coerceAtLeast(1.dp) to settledAvailHeightDp.coerceAtLeast(1.dp)
     } else if (settledAvailHeightDp > 0.dp && (settledAvailWidthDp / settledAvailHeightDp) > MUSHAF_PAGE_ASPECT_RATIO) {
       (settledAvailHeightDp * MUSHAF_PAGE_ASPECT_RATIO) to settledAvailHeightDp
     } else {
@@ -1606,6 +1642,7 @@ private fun ReaderPagerHost(
               onSelectionHandleDragged = onSelectionHandleDragged,
               onSelectionBoundsChanged = onSelectionBoundsChanged,
               isPdfMode = isPdfMode,
+              pageNumberOffset = pageNumberOffset,
               modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
@@ -1627,6 +1664,7 @@ private fun ReaderPagerHost(
                 onSelectionHandleDragged = onSelectionHandleDragged,
                 onSelectionBoundsChanged = onSelectionBoundsChanged,
                 isPdfMode = isPdfMode,
+                pageNumberOffset = pageNumberOffset,
                 modifier = Modifier
                   .weight(1f)
                   .fillMaxHeight(),
@@ -1670,8 +1708,10 @@ private fun ReaderPagerHost(
         }
       }
 
-      val (pageWidth, pageHeight) = remember(availW, availH) {
-        if (availH > 0.dp && (availW / availH) > MUSHAF_PAGE_ASPECT_RATIO) {
+      val (pageWidth, pageHeight) = remember(availW, availH, isExtendedDirectPdf) {
+        if (isExtendedDirectPdf) {
+          availW to availH
+        } else if (availH > 0.dp && (availW / availH) > MUSHAF_PAGE_ASPECT_RATIO) {
           (availH * MUSHAF_PAGE_ASPECT_RATIO) to availH
         } else {
           availW to (availW / MUSHAF_PAGE_ASPECT_RATIO)
@@ -1713,6 +1753,7 @@ private fun ReaderPagerHost(
               onSelectionHandleDragged = onSelectionHandleDragged,
               onSelectionBoundsChanged = onSelectionBoundsChanged,
               isPdfMode = isPdfMode,
+              pageNumberOffset = pageNumberOffset,
               modifier = Modifier.size(width = pageWidth, height = pageHeight),
             )
           }
@@ -1798,6 +1839,9 @@ private fun ReaderSettingsHost(
   activeMushafEdition: MushafEdition,
   activeMushafIsPdf: Boolean,
   activePdfMushafLabel: String?,
+  isExtendedQiraatMushaf: Boolean,
+  extendedPdfPageSizeMode: ExtendedPdfPageSizeMode,
+  onSelectExtendedPdfPageSizeMode: (ExtendedPdfPageSizeMode) -> Unit,
   onOpenReciterDownloads: (VerifiedReciter) -> Unit,
   onOpenReciterManager: () -> Unit,
   onOpenTafsirManager: () -> Unit,
@@ -1862,6 +1906,9 @@ private fun ReaderSettingsHost(
     onToggleDarkMode = { viewModel.toggleDarkMode() },
     onSelectBackgroundTheme = { theme -> viewModel.setBackgroundTheme(theme) },
     onSelectPageViewMode = { mode -> viewModel.setPageViewMode(mode) },
+    isExtendedQiraatMushaf = isExtendedQiraatMushaf,
+    extendedPdfPageSizeMode = extendedPdfPageSizeMode,
+    onSelectExtendedPdfPageSizeMode = onSelectExtendedPdfPageSizeMode,
     onOpenTajweedLegend = onOpenTajweedLegend,
     onOpenCredits = onOpenCredits,
     onDismiss = onDismiss,
@@ -2336,6 +2383,7 @@ private fun QabasatTopBar(
   isDarkTheme: Boolean,
   effectiveTwoPageMode: Boolean,
   isCompactWidth: Boolean,
+  showPageViewSwitcher: Boolean = true,
   onSelectPageViewMode: (PageViewMode) -> Unit,
   onOpenIndex: () -> Unit,
   onOpenMushafsManager: () -> Unit,
@@ -2409,7 +2457,7 @@ private fun QabasatTopBar(
           }
         }
 
-        if (!isCompactWidth) {
+        if (!isCompactWidth && showPageViewSwitcher) {
           PageViewModeSwitcherPill(
             effectiveTwoPageMode = effectiveTwoPageMode,
             onSelectPageViewMode = onSelectPageViewMode,
@@ -2476,7 +2524,7 @@ private fun QabasatTopBar(
         }
       }
 
-      if (isCompactWidth) {
+      if (isCompactWidth && showPageViewSwitcher) {
         Spacer(Modifier.height(4.dp))
         Row(
           modifier = Modifier

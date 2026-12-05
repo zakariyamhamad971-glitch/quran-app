@@ -51,6 +51,12 @@ enum class PageViewMode {
   TWO_PAGES,
 }
 
+enum class ExtendedPdfPageSizeMode(val labelAr: String) {
+  FIT_WIDTH("ملائم للعرض"),
+  LARGER("أكبر"),
+  FIT_SCREEN("ملء الشاشة"),
+}
+
 @Immutable
 data class AyahBookmark(
   val surahId: Int,
@@ -87,6 +93,7 @@ data class PersistedReaderState(
   val reciterPreferredMoshafIds: Map<Int, Int> = emptyMap(),
   val tafsirFontSizeSp: Float = 18f,
   val hasPromptedNotificationPermission: Boolean = false,
+  val extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
 )
 
 @Immutable
@@ -144,6 +151,7 @@ class ReaderPreferences(private val context: Context) {
     val MUEZZIN_404_COUNTS_JSON = stringPreferencesKey("muezzin_404_counts_json")
     val TAFSIR_FONT_SIZE_SP = floatPreferencesKey("tafsir_font_size_sp")
     val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("has_prompted_notification_permission")
+    val EXTENDED_PDF_PAGE_SIZE_MODE = stringPreferencesKey("extended_pdf_page_size_mode")
   }
 
   data class PersistedPrayerPreferences(
@@ -254,6 +262,10 @@ class ReaderPreferences(private val context: Context) {
     val pdfId = prefs.safeGet(Keys.ACTIVE_PDF_MUSHAF_ID)?.takeIf { it.isNotBlank() }
     val isPdf = (prefs.safeGet(Keys.ACTIVE_MUSHAF_IS_PDF) ?: false) && pdfId != null
 
+    val extendedPageSizeName = prefs.safeGet(Keys.EXTENDED_PDF_PAGE_SIZE_MODE) ?: ExtendedPdfPageSizeMode.FIT_WIDTH.name
+    val extendedPageSizeMode = runCatching { ExtendedPdfPageSizeMode.valueOf(extendedPageSizeName) }
+      .getOrDefault(ExtendedPdfPageSizeMode.FIT_WIDTH)
+
     PersistedReaderState(
       lastPage = (prefs.safeGet(Keys.LAST_PAGE) ?: 1).coerceAtLeast(1),
       bookmarks = bookmarks,
@@ -279,6 +291,7 @@ class ReaderPreferences(private val context: Context) {
       recentPages = decodeRecentPages(prefs.safeGet(Keys.RECENT_PAGES)),
       tafsirFontSizeSp = (prefs.safeGet(Keys.TAFSIR_FONT_SIZE_SP) ?: 18f).coerceIn(18f, 32f),
       hasPromptedNotificationPermission = prefs.safeGet(Keys.NOTIFICATION_PERMISSION_PROMPTED) ?: false,
+      extendedPdfPageSizeMode = extendedPageSizeMode,
     )
   }
 
@@ -488,6 +501,12 @@ class ReaderPreferences(private val context: Context) {
   suspend fun setPageViewMode(mode: PageViewMode) {
     context.dataStore.edit {
       it[Keys.PAGE_VIEW_MODE] = mode.name
+    }
+  }
+
+  suspend fun setExtendedPdfPageSizeMode(mode: ExtendedPdfPageSizeMode) {
+    context.dataStore.edit {
+      it[Keys.EXTENDED_PDF_PAGE_SIZE_MODE] = mode.name
     }
   }
 

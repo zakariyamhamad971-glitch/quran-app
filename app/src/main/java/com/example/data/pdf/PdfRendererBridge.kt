@@ -67,6 +67,7 @@ data class PdfPageCacheKey(
   val widthPx: Int,
   val isTwoPageMode: Boolean = false,
   val scaleMultiplierBits: Int = 1f.toRawBits(),
+  val applyVerticalTrim: Boolean = false,
 )
 
 data class InkRowInfo(
@@ -88,12 +89,15 @@ class PdfRendererBridge {
     const val CROPPED_PAGE_WIDTH_PT = 472f
     const val CROPPED_PAGE_HEIGHT_PT = 688f
     const val MAX_SINGLE_PAGE_WIDTH_PX = 1600
+    const val MAX_EXTENDED_SINGLE_PAGE_WIDTH_PX = 2048
     const val MAX_TWO_PAGE_WIDTH_PX = 1100
     const val MAX_RENDER_WIDTH_PX = MAX_SINGLE_PAGE_WIDTH_PX
     const val MAX_RENDER_HEIGHT_PX = 2500
     const val MAX_BITMAP_PIXELS = 2_500_000L
+    const val MAX_EXTENDED_BITMAP_PIXELS = 3_600_000L
     const val PREVIEW_SCALE_FACTOR = 0.4f
     const val ANALYSIS_TARGET_WIDTH_PX = 236
+    const val TRIM_ANALYSIS_WIDTH_PX = 360
     const val NON_WHITE_GRAY_THRESHOLD = 235
 
     // Useful area inside original 595x842 page: x 62..534, y 74..762 (origin bottom-left)
@@ -129,6 +133,9 @@ class PdfRendererBridge {
       isTwoPageMode: Boolean = false,
       textBlockZoom: Float = 1f,
       scaleMultiplier: Float = 1f,
+      verticalTrimHeightFraction: Float = 1f,
+      maxSingleWidthPxOverride: Int = MAX_SINGLE_PAGE_WIDTH_PX,
+      maxBitmapPixelsOverride: Long = MAX_BITMAP_PIXELS,
     ): PdfCropScalePlan {
       val pw = pageWidthPt.coerceAtLeast(30).toFloat()
       val ph = pageHeightPt.coerceAtLeast(30).toFloat()
@@ -140,6 +147,8 @@ class PdfRendererBridge {
       val baseBottom = if (isUncroppedA4) UNCROPPED_ORIGIN_BOTTOM.coerceIn(baseTop + 30f, ph) else ph
       val baseW = (baseRight - baseLeft).coerceAtLeast(30f)
       val usefulH = (baseBottom - baseTop).coerceAtLeast(30f)
+      val effectiveTrimHFrac = verticalTrimHeightFraction.coerceIn(0.05f, 1f)
+      val effectiveOutH = (usefulH * effectiveTrimHFrac).coerceAtLeast(15f)
 
       // Manifest cropLeftPt/cropRightPt may represent X coordinates inside 472pt (e.g. 14.5..456.0)
       // or small margin widths from the edges. Distinguish safely and never shrink usefulW below 50% of baseW.
@@ -157,7 +166,8 @@ class PdfRendererBridge {
       val usefulRight = (baseLeft + relRight).coerceIn(usefulLeft + 30f, pw)
       val usefulW = (usefulRight - usefulLeft).coerceAtLeast(30f)
 
-      val maxModeWidthPx = if (isTwoPageMode) MAX_TWO_PAGE_WIDTH_PX else MAX_SINGLE_PAGE_WIDTH_PX
+      val maxModeWidthPx = if (isTwoPageMode) MAX_TWO_PAGE_WIDTH_PX else maxSingleWidthPxOverride.coerceAtLeast(64)
+      val maxPixelsLimit = maxBitmapPixelsOverride.coerceAtLeast(500_000L)
       val clampedZoom = textBlockZoom.coerceIn(1f, 2.4f)
       val clampedMult = scaleMultiplier.coerceIn(0.15f, 1f)
       val fullTargetCroppedW = (onScreenWidthPx.coerceAtLeast(32).toFloat() * clampedZoom)
@@ -170,12 +180,12 @@ class PdfRendererBridge {
       if (scale > maxWidthScale) {
         scale = maxWidthScale
       }
-      val maxHeightScale = MAX_RENDER_HEIGHT_PX.toFloat() / usefulH
+      val maxHeightScale = MAX_RENDER_HEIGHT_PX.toFloat() / effectiveOutH
       if (scale > maxHeightScale) {
         scale = maxHeightScale
       }
-      val projectedPixels = (usefulW * scale) * (usefulH * scale)
-      val safeMaxPixels = MAX_BITMAP_PIXELS.toFloat() * 0.992f
+      val projectedPixels = (usefulW * scale) * (effectiveOutH * scale)
+      val safeMaxPixels = maxPixelsLimit.toFloat() * 0.992f
       if (projectedPixels > safeMaxPixels && projectedPixels > 1f) {
         scale *= sqrt(safeMaxPixels / projectedPixels)
       }
@@ -184,15 +194,16 @@ class PdfRendererBridge {
       var cropX = (scale * usefulLeft).roundToInt().coerceAtLeast(0)
       var cropY = (scale * baseTop).roundToInt().coerceAtLeast(0)
       var croppedW = (scale * usefulW).roundToInt().coerceIn(64, maxModeWidthPx)
-      var croppedH = (scale * usefulH).roundToInt().coerceIn(64, MAX_RENDER_HEIGHT_PX)
+      var croppedH = (scale * usefulH).roundToInt().coerceIn(64, MAX_RENDER_HEIGHT_PX * 2)
 
-      if (croppedW.toLong() * croppedH.toLong() > MAX_BITMAP_PIXELS) {
-        val fixFactor = sqrt((MAX_BITMAP_PIXELS.toFloat() * 0.992f) / (croppedW.toFloat() * croppedH.toFloat()))
+      val estOutH = (croppedH.toFloat() * effectiveTrimHFrac).roundToInt().coerceAtLeast(1)
+      if (croppedW.toLong() * estOutH.toLong() > maxPixelsLimit) {
+        val fixFactor = sqrt((maxPixelsLimit.toFloat() * 0.992f) / (croppedW.toFloat() * estOutH.toFloat()))
         scale = (scale * fixFactor).coerceAtLeast(0.05f)
         cropX = (scale * usefulLeft).roundToInt().coerceAtLeast(0)
         cropY = (scale * baseTop).roundToInt().coerceAtLeast(0)
         croppedW = (scale * usefulW).roundToInt().coerceIn(64, maxModeWidthPx)
-        croppedH = (scale * usefulH).roundToInt().coerceIn(64, MAX_RENDER_HEIGHT_PX)
+        croppedH = (scale * usefulH).roundToInt().coerceIn(64, MAX_RENDER_HEIGHT_PX * 2)
       }
 
       val fullW = (pw * scale).roundToInt().coerceAtLeast(cropX + croppedW)
@@ -548,6 +559,198 @@ class PdfRendererBridge {
         }
       }
     }
+
+    /**
+     * Content-aware vertical trim plan for extended qira'at mushafs (21-30):
+     * Ignores thin outer vertical frame border lines and thin bottom frame rules,
+     * locates the bottom page-number row, finds the last real content row above empty space,
+     * and collapses huge middle/bottom blank gaps while preserving a small margin and keeping
+     * the bottom page-number row intact.
+     */
+    fun computeVerticalTrimPlan(
+      width: Int,
+      height: Int,
+      readRow: (y: Int, rowBuffer: IntArray) -> Unit,
+    ): PdfVerticalTrimPlan {
+      val safeW = width.coerceAtLeast(1)
+      val safeH = height.coerceAtLeast(1)
+      val rowBuffer = IntArray(safeW)
+
+      val leftEdgeLimit = (safeW * 0.11f).toInt().coerceAtLeast(1)
+      val rightEdgeStart = (safeW * 0.89f).toInt().coerceAtMost(safeW - 1)
+      val midStartY = (safeH * 0.12f).toInt().coerceIn(0, safeH - 1)
+      val midEndY = (safeH * 0.88f).toInt().coerceIn(midStartY, safeH - 1)
+      val midSpanRows = (midEndY - midStartY + 1).coerceAtLeast(1)
+      val edgeColInkCounts = IntArray(safeW)
+
+      for (y in midStartY..midEndY) {
+        readRow(y, rowBuffer)
+        for (x in 0 until leftEdgeLimit) {
+          val px = rowBuffer[x]
+          val lum = (((px ushr 16) and 0xFF) * 299 + ((px ushr 8) and 0xFF) * 587 + (px and 0xFF) * 114) / 1000
+          if (lum < NON_WHITE_GRAY_THRESHOLD) edgeColInkCounts[x]++
+        }
+        for (x in rightEdgeStart until safeW) {
+          val px = rowBuffer[x]
+          val lum = (((px ushr 16) and 0xFF) * 299 + ((px ushr 8) and 0xFF) * 587 + (px and 0xFF) * 114) / 1000
+          if (lum < NON_WHITE_GRAY_THRESHOLD) edgeColInkCounts[x]++
+        }
+      }
+
+      val isVerticalBorderCol = BooleanArray(safeW)
+      val borderRowThreshold = (midSpanRows * 0.72f).roundToInt().coerceAtLeast(1)
+      for (x in 0 until safeW) {
+        if ((x < leftEdgeLimit || x >= rightEdgeStart) && edgeColInkCounts[x] >= borderRowThreshold) {
+          isVerticalBorderCol[x] = true
+        }
+      }
+
+      val rowHasInk = BooleanArray(safeH)
+      val rowMinX = IntArray(safeH) { safeW }
+      val rowMaxX = IntArray(safeH) { -1 }
+      val rowDarkCount = IntArray(safeH)
+      for (y in 0 until safeH) {
+        readRow(y, rowBuffer)
+        var minX = safeW
+        var maxX = -1
+        var dark = 0
+        for (x in 0 until safeW) {
+          if (isVerticalBorderCol[x]) continue
+          val px = rowBuffer[x]
+          val lum = (((px ushr 16) and 0xFF) * 299 + ((px ushr 8) and 0xFF) * 587 + (px and 0xFF) * 114) / 1000
+          if (lum < NON_WHITE_GRAY_THRESHOLD) {
+            dark++
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+          }
+        }
+        if (dark > 0 && maxX >= minX) {
+          rowHasInk[y] = true
+          rowMinX[y] = minX
+          rowMaxX[y] = maxX
+          rowDarkCount[y] = dark
+        }
+      }
+
+      data class TrimCluster(
+        val startY: Int,
+        val endY: Int,
+        val minX: Int,
+        val maxX: Int,
+        val totalDarkPx: Long,
+      ) {
+        val heightPx: Int get() = endY - startY + 1
+        val widthPx: Int get() = (maxX - minX + 1).coerceAtLeast(1)
+        val widthFraction: Float get() = widthPx.toFloat() / safeW.toFloat()
+        val avgFillFraction: Float get() = totalDarkPx.toFloat() / (heightPx.toFloat() * widthPx.toFloat()).coerceAtLeast(1f)
+      }
+
+      val mergeGap = (safeH * 0.005f).roundToInt().coerceAtLeast(1)
+      val rawClusters = ArrayList<TrimCluster>()
+      var curStart = -1
+      var curEnd = -1
+      var curMinX = safeW
+      var curMaxX = -1
+      var curDark = 0L
+
+      for (y in 0 until safeH) {
+        if (rowHasInk[y]) {
+          if (curStart < 0) {
+            curStart = y
+            curEnd = y
+            curMinX = rowMinX[y]
+            curMaxX = rowMaxX[y]
+            curDark = rowDarkCount[y].toLong()
+          } else {
+            curEnd = y
+            if (rowMinX[y] < curMinX) curMinX = rowMinX[y]
+            if (rowMaxX[y] > curMaxX) curMaxX = rowMaxX[y]
+            curDark += rowDarkCount[y].toLong()
+          }
+        } else if (curStart >= 0 && (y - curEnd) > mergeGap) {
+          rawClusters += TrimCluster(curStart, curEnd, curMinX, curMaxX, curDark)
+          curStart = -1
+          curEnd = -1
+          curMinX = safeW
+          curMaxX = -1
+          curDark = 0L
+        }
+      }
+      if (curStart >= 0) {
+        rawClusters += TrimCluster(curStart, curEnd, curMinX, curMaxX, curDark)
+      }
+
+      if (rawClusters.isEmpty()) {
+        return PdfVerticalTrimPlan()
+      }
+
+      val bottomZoneStartY = (safeH * 0.78f).toInt()
+      val pageNumMinY = (safeH * 0.80f).toInt()
+      val maxPageNumH = (safeH * 0.09f).roundToInt().coerceAtLeast(8)
+      val maxThinRuleH = (safeH * 0.015f).roundToInt().coerceIn(2, 10)
+
+      fun isBottomPageNumber(c: TrimCluster): Boolean =
+        c.startY >= pageNumMinY &&
+          c.heightPx <= maxPageNumH &&
+          c.widthFraction <= 0.35f
+
+      fun isThinBottomFrameRule(c: TrimCluster): Boolean =
+        c.startY >= bottomZoneStartY &&
+          c.heightPx <= maxThinRuleH &&
+          c.widthFraction >= 0.55f &&
+          c.avgFillFraction >= 0.50f
+
+      val bodyClusters = ArrayList(rawClusters)
+      var pageNumCluster: TrimCluster? = null
+      while (bodyClusters.isNotEmpty() && isThinBottomFrameRule(bodyClusters.last())) {
+        bodyClusters.removeAt(bodyClusters.lastIndex)
+      }
+      if (bodyClusters.isNotEmpty() && isBottomPageNumber(bodyClusters.last())) {
+        pageNumCluster = bodyClusters.removeAt(bodyClusters.lastIndex)
+        while (bodyClusters.isNotEmpty() && isThinBottomFrameRule(bodyClusters.last())) {
+          bodyClusters.removeAt(bodyClusters.lastIndex)
+        }
+      }
+
+      val lastBody = bodyClusters.lastOrNull() ?: return PdfVerticalTrimPlan()
+
+      val marginPx = (safeH * 0.022f).roundToInt().coerceIn(4, 24)
+      val topEndY = (lastBody.endY + marginPx).coerceIn(1, safeH)
+
+      if (pageNumCluster != null) {
+        val bandPadTop = (safeH * 0.012f).roundToInt().coerceIn(3, 14)
+        val bandPadBot = (safeH * 0.018f).roundToInt().coerceIn(4, 20)
+        val bandStartY = (pageNumCluster.startY - bandPadTop).coerceIn(0, safeH - 1)
+        val bandEndY = (pageNumCluster.endY + bandPadBot).coerceIn(bandStartY + 1, safeH)
+        val minGapToCollapse = (safeH * 0.06f).roundToInt().coerceAtLeast(10)
+        val hasCollapsedGap = (bandStartY - topEndY) >= minGapToCollapse
+        return PdfVerticalTrimPlan(
+          topSectionEndFraction = (topEndY.toFloat() / safeH.toFloat()).coerceIn(0.05f, 1f),
+          hasBottomPageNumber = true,
+          bottomBandStartFraction = (bandStartY.toFloat() / safeH.toFloat()).coerceIn(0f, 1f),
+          bottomBandEndFraction = (bandEndY.toFloat() / safeH.toFloat()).coerceIn(0.05f, 1f),
+          hasCollapsedGap = hasCollapsedGap,
+        )
+      }
+
+      return PdfVerticalTrimPlan(
+        topSectionEndFraction = (topEndY.toFloat() / safeH.toFloat()).coerceIn(0.05f, 1f),
+        hasBottomPageNumber = false,
+        bottomBandStartFraction = 1f,
+        bottomBandEndFraction = 1f,
+        hasCollapsedGap = false,
+      )
+    }
+
+    fun computeVerticalTrimPlanFromBitmap(bmp: Bitmap): PdfVerticalTrimPlan {
+      val bmpW = bmp.width.coerceAtLeast(1)
+      val bmpH = bmp.height.coerceAtLeast(1)
+      val rowBuf = IntArray(bmpW)
+      return computeVerticalTrimPlan(bmpW, bmpH) { y, out ->
+        bmp.getPixels(rowBuf, 0, bmpW, 0, y, bmpW, 1)
+        System.arraycopy(rowBuf, 0, out, 0, bmpW)
+      }
+    }
   }
 
   private val mutex = Mutex()
@@ -558,6 +761,7 @@ class PdfRendererBridge {
   private val renderDispatcher = renderExecutor.asCoroutineDispatcher()
   private val loggedFirstPages = HashSet<String>()
   private val segmentationCache = ConcurrentHashMap<String, PdfPageSegmentation>()
+  private val verticalTrimCache = ConcurrentHashMap<String, PdfVerticalTrimPlan>()
 
   // High-res bitmap cache sized to ~1/8 of max heap
   private val cacheLimitBytes = (Runtime.getRuntime().maxMemory() / 8L)
@@ -581,6 +785,7 @@ class PdfRendererBridge {
     onScreenWidthPx: Int,
     isTwoPageMode: Boolean = false,
     scaleMultiplier: Float = 1f,
+    applyVerticalTrim: Boolean = false,
   ): PdfPageCacheKey = PdfPageCacheKey(
     filePath = pdfFile.absolutePath,
     fileLength = pdfFile.length(),
@@ -589,6 +794,7 @@ class PdfRendererBridge {
     widthPx = onScreenWidthPx,
     isTwoPageMode = isTwoPageMode,
     scaleMultiplierBits = scaleMultiplier.toRawBits(),
+    applyVerticalTrim = applyVerticalTrim,
   )
 
   fun getCached(
@@ -597,6 +803,7 @@ class PdfRendererBridge {
     onScreenWidthPx: Int,
     isTwoPageMode: Boolean = false,
     scaleMultiplier: Float = 1f,
+    applyVerticalTrim: Boolean = false,
   ): PdfRenderedPageBitmap? {
     if (onScreenWidthPx <= 0 || pageNumber < 1) return null
     val hit = pageBitmapCache.get(
@@ -606,6 +813,7 @@ class PdfRendererBridge {
         onScreenWidthPx = onScreenWidthPx,
         isTwoPageMode = isTwoPageMode,
         scaleMultiplier = scaleMultiplier,
+        applyVerticalTrim = applyVerticalTrim,
       ),
     )
     if (hit != null) {
@@ -657,6 +865,7 @@ class PdfRendererBridge {
     isTwoPageMode: Boolean = false,
     scaleMultiplier: Float = 1f,
     isVisiblePriority: Boolean = true,
+    applyVerticalTrim: Boolean = false,
   ): PdfRenderedPageBitmap {
     val cacheKey = makeCacheKey(
       pdfFile = pdfFile,
@@ -664,6 +873,7 @@ class PdfRendererBridge {
       onScreenWidthPx = onScreenWidthPx,
       isTwoPageMode = isTwoPageMode,
       scaleMultiplier = scaleMultiplier,
+      applyVerticalTrim = applyVerticalTrim,
     )
     pageBitmapCache.get(cacheKey)?.let { cached ->
       totalCachedHits.incrementAndGet()
@@ -717,8 +927,115 @@ class PdfRendererBridge {
             if (loggedFirstPages.add(logKey)) {
               Log.d(
                 TAG,
-                "First opened mushaf page: mushaf=$mushafId page=$pageNumber page.width=${page.width} page.height=${page.height} screenW=$onScreenWidthPx twoPage=$isTwoPageMode",
+                "First opened mushaf page: mushaf=$mushafId page=$pageNumber page.width=${page.width} page.height=${page.height} screenW=$onScreenWidthPx twoPage=$isTwoPageMode trim=$applyVerticalTrim",
               )
+            }
+
+            if (applyVerticalTrim) {
+              val trimKey = "$segKey|$cropLeftPt|$cropRightPt"
+              val trimPlan = verticalTrimCache[trimKey] ?: run {
+                val analysisPlan = computeCropScalePlan(
+                  pageWidthPt = page.width,
+                  pageHeightPt = page.height,
+                  onScreenWidthPx = TRIM_ANALYSIS_WIDTH_PX,
+                  cropLeftPt = cropLeftPt,
+                  cropRightPt = cropRightPt,
+                  isTwoPageMode = false,
+                  textBlockZoom = 1f,
+                  scaleMultiplier = 1f,
+                )
+                val analysisBmp = Bitmap.createBitmap(
+                  analysisPlan.croppedWidthPx,
+                  analysisPlan.croppedHeightPx,
+                  Bitmap.Config.ARGB_8888,
+                )
+                try {
+                  Canvas(analysisBmp).drawColor(Color.WHITE)
+                  val analysisMatrix = Matrix().apply {
+                    setScale(analysisPlan.renderScale, analysisPlan.renderScale)
+                    postTranslate(-analysisPlan.cropLeftPx.toFloat(), -analysisPlan.cropTopPx.toFloat())
+                  }
+                  page.render(analysisBmp, null, analysisMatrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                  computeVerticalTrimPlanFromBitmap(analysisBmp).also { plan ->
+                    verticalTrimCache[trimKey] = plan
+                  }
+                } finally {
+                  analysisBmp.recycle()
+                }
+              }
+
+              val plan = computeCropScalePlan(
+                pageWidthPt = page.width,
+                pageHeightPt = page.height,
+                onScreenWidthPx = onScreenWidthPx,
+                cropLeftPt = cropLeftPt,
+                cropRightPt = cropRightPt,
+                isTwoPageMode = false,
+                textBlockZoom = 1f,
+                scaleMultiplier = scaleMultiplier,
+                verticalTrimHeightFraction = trimPlan.effectiveHeightFraction,
+                maxSingleWidthPxOverride = MAX_EXTENDED_SINGLE_PAGE_WIDTH_PX,
+                maxBitmapPixelsOverride = MAX_EXTENDED_BITMAP_PIXELS,
+              )
+
+              val fullCroppedH = plan.croppedHeightPx.coerceAtLeast(1)
+              val outBmp: Bitmap
+              if (trimPlan.hasBottomPageNumber && trimPlan.hasCollapsedGap) {
+                val h1 = (fullCroppedH * trimPlan.topSectionEndFraction).roundToInt().coerceIn(1, fullCroppedH)
+                val slice2TopOffsetPx = (fullCroppedH * trimPlan.bottomBandStartFraction).roundToInt()
+                  .coerceIn(0, (fullCroppedH - 1).coerceAtLeast(0))
+                val slice2BotOffsetPx = (fullCroppedH * trimPlan.bottomBandEndFraction).roundToInt()
+                  .coerceIn(slice2TopOffsetPx + 1, fullCroppedH)
+                val h2 = (slice2BotOffsetPx - slice2TopOffsetPx).coerceAtLeast(1)
+                val totalOutH = (h1 + h2).coerceIn(64, MAX_RENDER_HEIGHT_PX * 2)
+                outBmp = Bitmap.createBitmap(plan.croppedWidthPx, totalOutH, Bitmap.Config.ARGB_8888)
+                Canvas(outBmp).drawColor(Color.WHITE)
+
+                val matrix1 = Matrix().apply {
+                  setScale(plan.renderScale, plan.renderScale)
+                  postTranslate(-plan.cropLeftPx.toFloat(), -plan.cropTopPx.toFloat())
+                }
+                val clip1 = android.graphics.Rect(0, 0, plan.croppedWidthPx, h1.coerceAtMost(totalOutH))
+                page.render(outBmp, clip1, matrix1, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                if (h1 < totalOutH) {
+                  val matrix2 = Matrix().apply {
+                    setScale(plan.renderScale, plan.renderScale)
+                    postTranslate(
+                      -plan.cropLeftPx.toFloat(),
+                      h1.toFloat() - (plan.cropTopPx + slice2TopOffsetPx).toFloat(),
+                    )
+                  }
+                  val clip2 = android.graphics.Rect(0, h1, plan.croppedWidthPx, totalOutH)
+                  page.render(outBmp, clip2, matrix2, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+              } else {
+                val keepFraction = if (trimPlan.hasBottomPageNumber) {
+                  trimPlan.bottomBandEndFraction
+                } else {
+                  trimPlan.topSectionEndFraction
+                }
+                val totalOutH = (fullCroppedH * keepFraction).roundToInt().coerceIn(64, MAX_RENDER_HEIGHT_PX * 2)
+                outBmp = Bitmap.createBitmap(plan.croppedWidthPx, totalOutH, Bitmap.Config.ARGB_8888)
+                Canvas(outBmp).drawColor(Color.WHITE)
+                val matrix = Matrix().apply {
+                  setScale(plan.renderScale, plan.renderScale)
+                  postTranslate(-plan.cropLeftPx.toFloat(), -plan.cropTopPx.toFloat())
+                }
+                page.render(outBmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              }
+
+              val pageResult = PdfRenderedPageBitmap(
+                bitmap = outBmp,
+                croppedWidthPx = outBmp.width,
+                croppedHeightPx = outBmp.height,
+                topBandEndY = 0,
+                bottomBandStartY = outBmp.height,
+                textBounds = PdfPixelRect(0, 0, outBmp.width, outBmp.height),
+                segmentation = PdfPageSegmentation(),
+              )
+              pageBitmapCache.put(cacheKey, pageResult)
+              return@withLock pageResult
             }
 
             // Compute or reuse page ink segmentation on a fast ~236px wide bitmap (~80K px)
@@ -839,6 +1156,7 @@ class PdfRendererBridge {
           }
         }
         segmentationCache.keys.removeIf { it.contains("/$mushafId.pdf") }
+        verticalTrimCache.keys.removeIf { it.contains("/$mushafId.pdf") }
       }
     }
   }
@@ -846,6 +1164,7 @@ class PdfRendererBridge {
   fun closeBlocking() {
     pageBitmapCache.evictAll()
     segmentationCache.clear()
+    verticalTrimCache.clear()
     runCatching {
       renderExecutor.execute {
         closeCurrentLocked()

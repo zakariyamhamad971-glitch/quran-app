@@ -150,6 +150,20 @@ private fun arabicDigitsToAscii(input: String): String {
   }
 }
 
+internal enum class IndexTab(val label: String) {
+  SURAH("سورة"),
+  JUZ("الجزء"),
+  BOOKMARKS("المرجعيات"),
+}
+
+internal fun resolveVisibleIndexTabs(
+  hideSurahList: Boolean,
+  hideJuzTab: Boolean,
+): List<IndexTab> = buildList {
+  if (!hideSurahList) add(IndexTab.SURAH)
+  if (!hideJuzTab) add(IndexTab.JUZ)
+  add(IndexTab.BOOKMARKS)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,6 +180,8 @@ fun FullScreenQuranIndex(
   totalPages: Int = 604,
   isDarkTheme: Boolean,
   hidePageMadinahMetadata: Boolean = false,
+  hideSurahList: Boolean = false,
+  pageNumberOffset: Int = 0,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   miniAudioStateFlow: StateFlow<AudioMiniUiState>,
   audioStateFlow: StateFlow<AudioPlaybackUiState>,
@@ -226,6 +242,13 @@ fun FullScreenQuranIndex(
     if (isSearchOpen) {
       onOpenWordSearch()
       searchFocusRequester.requestFocus()
+    }
+  }
+
+  LaunchedEffect(hidePageMadinahMetadata) {
+    if (hidePageMadinahMetadata && isSearchOpen) {
+      isSearchOpen = false
+      onClearWordSearch()
     }
   }
 
@@ -367,20 +390,22 @@ fun FullScreenQuranIndex(
 
             Spacer(Modifier.weight(1f))
 
-            Box(
-              modifier = Modifier
-                .size(width = 36.dp, height = 44.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { isSearchOpen = true }
-                .testTag("index_search_toggle_button"),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Search,
-                contentDescription = "بحث",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-              )
+            if (!hidePageMadinahMetadata) {
+              Box(
+                modifier = Modifier
+                  .size(width = 36.dp, height = 44.dp)
+                  .clip(RoundedCornerShape(8.dp))
+                  .clickable { isSearchOpen = true }
+                  .testTag("index_search_toggle_button"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Search,
+                  contentDescription = "بحث",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
 
             Box(
@@ -422,7 +447,7 @@ fun FullScreenQuranIndex(
               ) {
                 if (hasActiveReaderPage) {
                   DropdownMenuItem(
-                    text = { Text("العودة للقراءة (ص ${toArabicIndicDigits(currentPage)})") },
+                    text = { Text("العودة للقراءة (ص ${toArabicIndicDigits(currentPage + pageNumberOffset)})") },
                     leadingIcon = {
                       Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
                     },
@@ -488,7 +513,7 @@ fun FullScreenQuranIndex(
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-      if (surahs.isEmpty()) {
+      if (surahs.isEmpty() && !hideSurahList) {
         Box(
           modifier = Modifier
             .fillMaxWidth()
@@ -519,7 +544,7 @@ fun FullScreenQuranIndex(
             }
           }
         }
-      } else if (isSearchOpen) {
+      } else if (isSearchOpen && !hidePageMadinahMetadata) {
         val surahsById = remember(surahs) { surahs.associateBy { it.id } }
         QuranWordSearchResultsView(
           state = wordSearchState,
@@ -554,6 +579,8 @@ fun FullScreenQuranIndex(
           currentPage = currentPage,
           isDarkTheme = isDarkTheme,
           hidePageMadinahMetadata = hidePageMadinahMetadata,
+          hideSurahList = hideSurahList,
+          pageNumberOffset = pageNumberOffset,
           activeReciterFlow = activeReciterFlow,
           downloadedKeys = downloadedKeys,
           downloadProgress = downloadProgress,
@@ -601,6 +628,7 @@ fun FullScreenQuranIndex(
     GoToPageDialog(
       currentPage = currentPage,
       totalPages = totalPages,
+      pageNumberOffset = pageNumberOffset,
       onDismiss = { showGoToPageDialog = false },
       onConfirmPage = { page ->
         showGoToPageDialog = false
@@ -641,6 +669,8 @@ private fun QuranIndexContentHost(
   currentPage: Int,
   isDarkTheme: Boolean,
   hidePageMadinahMetadata: Boolean = false,
+  hideSurahList: Boolean = false,
+  pageNumberOffset: Int = 0,
   activeReciterFlow: StateFlow<VerifiedReciter?>,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -667,6 +697,8 @@ private fun QuranIndexContentHost(
     currentPage = currentPage,
     isDarkTheme = isDarkTheme,
     hidePageMadinahMetadata = hidePageMadinahMetadata,
+    hideSurahList = hideSurahList,
+    pageNumberOffset = pageNumberOffset,
     activeReciter = activeReciter,
     downloadedKeys = downloadedKeys,
     downloadProgress = downloadProgress,
@@ -912,12 +944,18 @@ private fun IndexMiniAudioBar(
 private fun GoToPageDialog(
   currentPage: Int,
   totalPages: Int = 604,
+  pageNumberOffset: Int = 0,
   onDismiss: () -> Unit,
   onConfirmPage: (Int) -> Unit,
 ) {
   val safeTotalPages = totalPages.coerceAtLeast(1)
+  val minDisplayPage = 1 + pageNumberOffset
+  val maxDisplayPage = safeTotalPages + pageNumberOffset
   var pageText by remember { mutableStateOf("") }
-  val parsedPage = arabicDigitsToAscii(pageText).trim().toIntOrNull()?.takeIf { it in 1..safeTotalPages }
+  val typedDisplayPage = arabicDigitsToAscii(pageText).trim().toIntOrNull()
+  val parsedPage = typedDisplayPage?.let { typed ->
+    (typed - pageNumberOffset).takeIf { it in 1..safeTotalPages }
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -925,7 +963,7 @@ private fun GoToPageDialog(
     text = {
       Column {
         Text(
-          text = "أدخل رقم الصفحة (${toArabicIndicDigits(1)} - ${toArabicIndicDigits(safeTotalPages)})",
+          text = "أدخل رقم الصفحة (${toArabicIndicDigits(minDisplayPage)} - ${toArabicIndicDigits(maxDisplayPage)})",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -933,7 +971,7 @@ private fun GoToPageDialog(
         OutlinedTextField(
           value = pageText,
           onValueChange = { pageText = it },
-          placeholder = { Text(toArabicIndicDigits(currentPage)) },
+          placeholder = { Text(toArabicIndicDigits(currentPage + pageNumberOffset)) },
           singleLine = true,
           keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Number,
@@ -1555,6 +1593,8 @@ private fun QuranIndexContent(
   currentPage: Int,
   isDarkTheme: Boolean = false,
   hidePageMadinahMetadata: Boolean = false,
+  hideSurahList: Boolean = false,
+  pageNumberOffset: Int = 0,
   activeReciter: VerifiedReciter?,
   downloadedKeys: Set<String>,
   downloadProgress: Map<String, Float>,
@@ -1570,10 +1610,18 @@ private fun QuranIndexContent(
   juzsLoading: Boolean = false,
   onSelectJuzTab: () -> Unit = {},
 ) {
+  val visibleTabs = remember(hideSurahList, hidePageMadinahMetadata) {
+    resolveVisibleIndexTabs(
+      hideSurahList = hideSurahList,
+      hideJuzTab = hidePageMadinahMetadata,
+    )
+  }
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+  val safeSelectedIdx = selectedTab.coerceIn(0, (visibleTabs.size - 1).coerceAtLeast(0))
+  val activeTab = visibleTabs.getOrElse(safeSelectedIdx) { IndexTab.BOOKMARKS }
 
-  LaunchedEffect(selectedTab) {
-    if (selectedTab == 1 || selectedTab == 2) {
+  LaunchedEffect(activeTab, hidePageMadinahMetadata) {
+    if (!hidePageMadinahMetadata && (activeTab == IndexTab.JUZ || activeTab == IndexTab.BOOKMARKS)) {
       onSelectJuzTab()
     }
   }
@@ -1594,26 +1642,25 @@ private fun QuranIndexContent(
   val accentColor = MaterialTheme.colorScheme.primary
 
   Column(modifier = modifier.fillMaxWidth()) {
-    val tabs = remember { listOf("سورة", "الجزء", "المرجعيات") }
     PrimaryTabRow(
-      selectedTabIndex = selectedTab,
+      selectedTabIndex = safeSelectedIdx,
       containerColor = topBarColor,
       contentColor = accentColor,
       modifier = Modifier
         .fillMaxWidth()
         .height(42.dp),
     ) {
-      tabs.forEachIndexed { idx, label ->
+      visibleTabs.forEachIndexed { idx, tab ->
         Tab(
-          selected = selectedTab == idx,
+          selected = safeSelectedIdx == idx,
           onClick = { selectedTab = idx },
           selectedContentColor = accentColor,
           unselectedContentColor = mutedColor,
           text = {
             Text(
-              text = label,
+              text = tab.label,
               style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (safeSelectedIdx == idx) FontWeight.Bold else FontWeight.Medium,
               ),
               maxLines = 1,
             )
@@ -1625,8 +1672,8 @@ private fun QuranIndexContent(
       }
     }
 
-    when (selectedTab) {
-      0 -> {
+    when (activeTab) {
+      IndexTab.SURAH -> {
         LazyColumn(
           modifier = Modifier.weight(1f),
           contentPadding = PaddingValues(bottom = bottomExtraPadding),
@@ -1640,6 +1687,7 @@ private fun QuranIndexContent(
 
             SurahIndexRow(
               surah = surah,
+              pageNumberOffset = pageNumberOffset,
               isAvailableForReciter = isAvailableForReciter,
               isDownloaded = isDownloaded,
               downloadProgress = progress,
@@ -1653,7 +1701,7 @@ private fun QuranIndexContent(
         }
       }
 
-      1 -> {
+      IndexTab.JUZ -> {
         if (juzQuarters.isEmpty() && (juzQuartersLoading || (juzsLoading && juzs.isEmpty()))) {
           Box(
             modifier = Modifier
@@ -1790,7 +1838,7 @@ private fun QuranIndexContent(
         }
       }
 
-      else -> {
+      IndexTab.BOOKMARKS -> {
         LazyColumn(
           modifier = Modifier.weight(1f),
           contentPadding = PaddingValues(bottom = bottomExtraPadding),
@@ -1833,6 +1881,7 @@ private fun QuranIndexContent(
                     ?: sortedJuzs.lastOrNull { it.startPage <= page }?.juzNumber
                 }
               }
+              val displayPage = page + pageNumberOffset
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
@@ -1856,7 +1905,7 @@ private fun QuranIndexContent(
                   Spacer(Modifier.width(14.dp))
                   Column {
                     Text(
-                      text = if (!hidePageMadinahMetadata && surahName.isNotBlank()) "سورة $surahName" else "صفحة ${toArabicIndicDigits(page)}",
+                      text = if (!hidePageMadinahMetadata && surahName.isNotBlank()) "سورة $surahName" else "صفحة ${toArabicIndicDigits(displayPage)}",
                       style = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = AmiriFontFamily,
                         fontSize = 17.sp,
@@ -1868,9 +1917,9 @@ private fun QuranIndexContent(
                     if (!hidePageMadinahMetadata) {
                       Text(
                         text = if (juzNum != null) {
-                          "صفحة ${toArabicIndicDigits(page)}، جزء ${toArabicIndicDigits(juzNum)}"
+                          "صفحة ${toArabicIndicDigits(displayPage)}، جزء ${toArabicIndicDigits(juzNum)}"
                         } else {
-                          "صفحة ${toArabicIndicDigits(page)}"
+                          "صفحة ${toArabicIndicDigits(displayPage)}"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = mutedColor,
@@ -1881,7 +1930,7 @@ private fun QuranIndexContent(
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
-                  text = toArabicIndicDigits(page),
+                  text = toArabicIndicDigits(displayPage),
                   style = MaterialTheme.typography.bodyMedium,
                   color = mutedColor,
                 )
@@ -1954,7 +2003,7 @@ private fun QuranIndexContent(
                         style = MaterialTheme.typography.titleSmall.copy(fontFamily = AmiriFontFamily),
                       )
                       Text(
-                        text = "صفحة ${toArabicIndicDigits(ab.pageNumber)}",
+                        text = "صفحة ${toArabicIndicDigits(ab.pageNumber + pageNumberOffset)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = mutedColor,
                       )
@@ -2022,7 +2071,7 @@ private fun QuranIndexContent(
                     Spacer(Modifier.width(12.dp))
                     Column {
                       Text(
-                        text = "صفحة ${toArabicIndicDigits(page)}",
+                        text = "صفحة ${toArabicIndicDigits(page + pageNumberOffset)}",
                         style = MaterialTheme.typography.titleSmall,
                       )
                       if (!hidePageMadinahMetadata && surahsOnPage.isNotBlank()) {
@@ -2161,6 +2210,7 @@ private fun HizbQuarterBadge(
 @Composable
 private fun SurahIndexRow(
   surah: SurahMeta,
+  pageNumberOffset: Int = 0,
   isAvailableForReciter: Boolean,
   isDownloaded: Boolean,
   downloadProgress: Float?,
@@ -2207,7 +2257,7 @@ private fun SurahIndexRow(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = "${if (surah.makki) "مكية" else "مدنية"} • ${toArabicIndicDigits(surah.versesCount)} آية • ص ${toArabicIndicDigits(surah.startPage)}",
+          text = "${if (surah.makki) "مكية" else "مدنية"} • ${toArabicIndicDigits(surah.versesCount)} آية • ص ${toArabicIndicDigits(surah.startPage + pageNumberOffset)}",
           style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,

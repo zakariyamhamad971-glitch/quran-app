@@ -28,6 +28,7 @@ import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.prefs.AyahBookmark
 import com.example.data.prefs.BackgroundTheme
 import com.example.data.prefs.CachedGlobalFontSizes
+import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
 import com.example.data.prefs.PersistedReaderState
 import com.example.data.prefs.ReaderPreferences
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import kotlin.math.roundToInt
 
 @Immutable
 sealed interface PageLoadState {
@@ -122,6 +124,7 @@ data class ReaderUiState(
   val isDarkMode: Boolean = false,
   val backgroundTheme: BackgroundTheme = BackgroundTheme.WHITE,
   val pageViewMode: PageViewMode = PageViewMode.AUTO,
+  val extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
   val bookmarks: List<Int> = emptyList(),
   val ayahBookmarks: List<AyahBookmark> = emptyList(),
   val surahs: List<SurahMeta> = emptyList(),
@@ -168,6 +171,24 @@ data class ReaderUiState(
 
   val suppressMadinahMetadataForActivePdf: Boolean
     get() = activeMushafIsPdf && activePdfEntry?.isExtendedQiraatMushaf == true
+
+  val activePageNumberOffset: Int
+    get() = if (activeMushafIsPdf) activePdfEntry?.effectivePageNumberOffset ?: 0 else 0
+
+  val hideIndexSurahList: Boolean
+    get() = suppressMadinahMetadataForActivePdf && activePdfEntry?.hasValidSurahStartPages() != true
+
+  val effectiveIndexSurahs: List<SurahMeta>
+    get() = when {
+      !suppressMadinahMetadataForActivePdf -> surahs
+      hideIndexSurahList -> emptyList()
+      else -> {
+        val entry = activePdfEntry ?: return emptyList()
+        surahs.map { s ->
+          s.copy(startPage = entry.surahStartPageOrNull(s.id) ?: 1)
+        }
+      }
+    }
 }
 
 @Immutable
@@ -427,6 +448,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun followPlayingVersePage(verseKey: String) {
+    if (_uiState.value.suppressMadinahMetadataForActivePdf) return
     val pagesMap = _pagesState.value
     val currentPageNum = _uiState.value.currentPage
     val loadedCurrent = pagesMap[currentPageNum]
@@ -444,7 +466,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
     viewModelScope.launch {
       val page = quranRepository.getVersePageNumber(verseKey)
-      if (page != null && page != _uiState.value.currentPage) {
+      if (page != null && page != _uiState.value.currentPage && !_uiState.value.suppressMadinahMetadataForActivePdf) {
         jumpToPage(page)
       }
     }
@@ -476,6 +498,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private fun rebuildRenderSpec(): PageRenderSpec {
     val st = _uiState.value
     val pdfId = if (st.activeMushafIsPdf) st.activePdfMushafId else null
+    val isExtDirect = st.suppressMadinahMetadataForActivePdf
     val baseSpec = PageRenderSpec(
       widthPx = measuredWidthPx,
       heightPx = measuredHeightPx,
@@ -484,10 +507,13 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       edition = st.mushafEdition,
       isDarkTheme = st.isDarkMode,
       backgroundTheme = st.backgroundTheme,
-      isTwoPageMode = measuredIsTwoPageMode,
+      isTwoPageMode = if (isExtDirect) false else measuredIsTwoPageMode,
       pdfMushafId = pdfId,
       pdfFileKey = pdfId?.let { activePdfFileKeys[it] },
-      hideHeaderMetadata = st.suppressMadinahMetadataForActivePdf,
+      hideHeaderMetadata = isExtDirect,
+      pageNumberOffset = st.activePageNumberOffset,
+      isExtendedDirectPdf = isExtDirect,
+      extendedPdfPageSizeMode = if (isExtDirect) st.extendedPdfPageSizeMode else ExtendedPdfPageSizeMode.FIT_WIDTH,
     )
     val cacheKey = computeGlobalFontCacheKey(baseSpec)?.first ?: return baseSpec
     val cachedSizes = globalFontSizeCache[cacheKey] ?: return baseSpec
@@ -661,6 +687,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           isDarkMode = saved.isDarkMode,
           backgroundTheme = saved.backgroundTheme,
           pageViewMode = saved.pageViewMode,
+          extendedPdfPageSizeMode = saved.extendedPdfPageSizeMode,
           bookmarks = saved.bookmarks,
           ayahBookmarks = saved.ayahBookmarks,
           recentPages = saved.recentPages,
@@ -699,8 +726,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             globalFontSizeCache.putIfAbsent(k, v)
           }
           val prev = _uiState.value
-          val themeChanged = (prev.isDarkMode != pref.isDarkMode) ||
-            (prev.backgroundTheme != pref.backgroundTheme)
+          val themeOrSizeChanged = (prev.isDarkMode != pref.isDarkMode) ||
+            (prev.backgroundTheme != pref.backgroundTheme) ||
+            (prev.extendedPdfPageSizeMode != pref.extendedPdfPageSizeMode)
           _uiState.update {
             it.copy(
               bookmarks = pref.bookmarks,
@@ -710,9 +738,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               isDarkMode = pref.isDarkMode,
               backgroundTheme = pref.backgroundTheme,
               pageViewMode = pref.pageViewMode,
+              extendedPdfPageSizeMode = pref.extendedPdfPageSizeMode,
             )
           }
-          if (themeChanged) {
+          if (themeOrSizeChanged) {
             val nextSpec = rebuildRenderSpec()
             if (nextSpec != activeRenderSpec) {
               onRenderSpecUpdated(nextSpec)
@@ -1507,6 +1536,16 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch { preferences.setPageViewMode(mode) }
   }
 
+  fun setExtendedPdfPageSizeMode(mode: ExtendedPdfPageSizeMode) {
+    if (_uiState.value.extendedPdfPageSizeMode == mode) return
+    _uiState.update { it.copy(extendedPdfPageSizeMode = mode) }
+    viewModelScope.launch { preferences.setExtendedPdfPageSizeMode(mode) }
+    val nextSpec = rebuildRenderSpec()
+    if (nextSpec != activeRenderSpec) {
+      onRenderSpecUpdated(nextSpec)
+    }
+  }
+
   private fun applyThemeChange(nextDark: Boolean, nextBg: BackgroundTheme) {
     val state = _uiState.value
     val changed = (state.isDarkMode != nextDark) || (state.backgroundTheme != nextBg)
@@ -1835,6 +1874,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     isTwoPageMode: Boolean,
     scaleMultiplier: Float,
     isVisiblePriority: Boolean,
+    applyVerticalTrim: Boolean = false,
   ): Pair<java.io.File, com.example.data.pdf.PdfRenderedPageBitmap> {
     var activeFile = initialFile
     try {
@@ -1848,6 +1888,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         isTwoPageMode = isTwoPageMode,
         scaleMultiplier = scaleMultiplier,
         isVisiblePriority = isVisiblePriority,
+        applyVerticalTrim = applyVerticalTrim,
       )
       return activeFile to bmp
     } catch (e: CancellationException) {
@@ -1866,6 +1907,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           isTwoPageMode = isTwoPageMode,
           scaleMultiplier = scaleMultiplier,
           isVisiblePriority = isVisiblePriority,
+          applyVerticalTrim = applyVerticalTrim,
         )
         return activeFile to retryBmp
       } catch (e2: CancellationException) {
@@ -1889,6 +1931,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           isTwoPageMode = isTwoPageMode,
           scaleMultiplier = scaleMultiplier,
           isVisiblePriority = isVisiblePriority,
+          applyVerticalTrim = applyVerticalTrim,
         )
         return activeFile to redownloadedBmp
       }
@@ -1974,7 +2017,16 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           var pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
           activePdfFileKeys[entry.id] = pdfFileKey
           val suppressMeta = entry.isExtendedQiraatMushaf
-          var fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
+          val pageOffset = entry.effectivePageNumberOffset
+          val extPageSizeMode = if (suppressMeta) spec.extendedPdfPageSizeMode else ExtendedPdfPageSizeMode.FIT_WIDTH
+          var fileSpec = spec.copy(
+            pdfFileKey = pdfFileKey,
+            hideHeaderMetadata = suppressMeta,
+            pageNumberOffset = pageOffset,
+            isExtendedDirectPdf = suppressMeta,
+            extendedPdfPageSizeMode = extPageSizeMode,
+            isTwoPageMode = if (suppressMeta) false else spec.isTwoPageMode,
+          )
           if (!forceReload) {
             pageBitmapRenderer.getCached(page, fileSpec, isPreview = false)?.let { cached ->
               _pagesState.update {
@@ -1990,6 +2042,17 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
           val headerMeta = if (suppressMeta) null else quranRepository.getExistingPageHeaderMeta(page)
           val (bodyW, _) = pageBitmapRenderer.computePdfBodySizePx(fileSpec, page)
+          val targetPdfWidthPx = if (suppressMeta) {
+            when (extPageSizeMode) {
+              ExtendedPdfPageSizeMode.LARGER ->
+                (fileSpec.widthPx * 1.35f).roundToInt().coerceIn(bodyW, PdfRendererBridge.MAX_EXTENDED_SINGLE_PAGE_WIDTH_PX)
+              ExtendedPdfPageSizeMode.FIT_WIDTH,
+              ExtendedPdfPageSizeMode.FIT_SCREEN ->
+                fileSpec.widthPx.coerceIn(64, PdfRendererBridge.MAX_EXTENDED_SINGLE_PAGE_WIDTH_PX)
+            }
+          } else {
+            bodyW
+          }
           val surahsMap = cachedSurahsById.ifEmpty {
             quranRepository.getSurahs().getOrDefault(emptyList()).associateBy { it.id }.also {
               if (it.isNotEmpty()) cachedSurahsById = it
@@ -2009,9 +2072,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           val hasFullPdfCached = !forceReload && pdfRendererBridge.getCached(
             pdfFile = pdfFile,
             pageNumber = page,
-            onScreenWidthPx = bodyW,
+            onScreenWidthPx = targetPdfWidthPx,
             isTwoPageMode = fileSpec.isTwoPageMode,
             scaleMultiplier = 1f,
+            applyVerticalTrim = suppressMeta,
           ) != null
 
           // Progressive stage 1: fast 0.4x preview for visible pages so swipes never stall on spinners
@@ -2020,10 +2084,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               entry = entry,
               initialFile = pdfFile,
               page = page,
-              bodyW = bodyW,
+              bodyW = targetPdfWidthPx,
               isTwoPageMode = fileSpec.isTwoPageMode,
               scaleMultiplier = PdfRendererBridge.PREVIEW_SCALE_FACTOR,
               isVisiblePriority = true,
+              applyVerticalTrim = suppressMeta,
             )
             if (previewFile.absolutePath != pdfFile.absolutePath ||
               previewFile.length() != pdfFile.length() ||
@@ -2032,7 +2097,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               pdfFile = previewFile
               pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
               activePdfFileKeys[entry.id] = pdfFileKey
-              fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
+              fileSpec = fileSpec.copy(pdfFileKey = pdfFileKey)
             }
             if (activeRenderSpec != spec || !pageLruOrder.contains(page)) return@launch
 
@@ -2065,10 +2130,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             entry = entry,
             initialFile = pdfFile,
             page = page,
-            bodyW = bodyW,
+            bodyW = targetPdfWidthPx,
             isTwoPageMode = fileSpec.isTwoPageMode,
             scaleMultiplier = 1f,
             isVisiblePriority = isVisiblePriority,
+            applyVerticalTrim = suppressMeta,
           )
           if (resolvedFile.absolutePath != pdfFile.absolutePath ||
             resolvedFile.length() != pdfFile.length() ||
@@ -2077,7 +2143,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             pdfFile = resolvedFile
             pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
             activePdfFileKeys[entry.id] = pdfFileKey
-            fileSpec = spec.copy(pdfFileKey = pdfFileKey, hideHeaderMetadata = suppressMeta)
+            fileSpec = fileSpec.copy(pdfFileKey = pdfFileKey)
           }
 
           if (activeRenderSpec != spec || !pageLruOrder.contains(page)) {
