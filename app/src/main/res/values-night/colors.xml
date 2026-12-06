@@ -4,4 +4,15 @@
     <color name="prayer_notif_text_primary">#FFF3F5F4</color>
     <color name="prayer_notif_text_secondary">#FFB8C2BF</color>
     <color name="prayer_notif_divider">#26FFFFFF</color>
+    <color name="widget_surface_bg">#FF0F2D29</color>
+    <color name="widget_surface_stroke">#4DF2CF6B</color>
+    <color name="widget_header_pill_bg">#FF194B45</color>
+    <color name="widget_header_pill_text">#FFF2CF6B</color>
+    <color name="widget_text_primary">#FFF3F5F4</color>
+    <color name="widget_text_secondary">#FFB8C2BF</color>
+    <color name="widget_accent_green">#FFF2CF6B</color>
+    <color name="widget_countdown_gold">#FFF2CF6B</color>
+    <color name="widget_last_read_bg">#FF153C37</color>
+    <color name="widget_last_read_stroke">#4DF2CF6B</color>
+    <color name="widget_divider">#2BFFFFFF</color>
 </resources>

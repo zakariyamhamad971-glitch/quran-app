@@ -211,13 +211,21 @@ internal fun resolveEffectiveTwoPageMode(
 @Composable
 fun ReaderScreen(
   viewModel: QabasatViewModel,
+  widgetNavRequest: com.example.WidgetNavRequest? = null,
+  onConsumeWidgetNavRequest: () -> Unit = {},
 ) {
-  ReaderScreenContent(viewModel = viewModel)
+  ReaderScreenContent(
+    viewModel = viewModel,
+    widgetNavRequest = widgetNavRequest,
+    onConsumeWidgetNavRequest = onConsumeWidgetNavRequest,
+  )
 }
 
 @Composable
 private fun ReaderScreenContent(
   viewModel: QabasatViewModel,
+  widgetNavRequest: com.example.WidgetNavRequest? = null,
+  onConsumeWidgetNavRequest: () -> Unit = {},
   prayerViewModel: PrayerTimesViewModel = viewModel(),
   qiblaViewModel: QiblaViewModel = viewModel(),
 ) {
@@ -445,6 +453,42 @@ private fun ReaderScreenContent(
     }
   }
 
+  LaunchedEffect(widgetNavRequest?.eventId) {
+    val req = widgetNavRequest ?: return@LaunchedEffect
+    pendingMushafDestination = null
+    showSettingsSheet = false
+    showMushafsManager = false
+    showRecitersManager = false
+    showTafsirManager = false
+    showAdhanSettingsSheet = false
+    showMuadhinsSheetFromSettings = false
+    editingAdhanPrayer = null
+    showCompactReciterPopup = false
+    activeAudioSheet = null
+    if (!req.openReader) {
+      isQiblaOpen = false
+      isIndexOpen = false
+      isHomeOpen = true
+    } else {
+      val opened = viewModel.openFromWidget(
+        isPdf = req.isPdf,
+        mushafId = req.mushafId,
+        pageIndex = req.pageIndex,
+      )
+      if (opened) {
+        hasSelectedSurah = true
+        isQiblaOpen = false
+        isHomeOpen = false
+        isIndexOpen = false
+      } else {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+      }
+    }
+    onConsumeWidgetNavRequest()
+  }
+
   BackHandler(enabled = isQiblaOpen && !isIndexOpen) {
     isQiblaOpen = false
     isHomeOpen = true
@@ -595,35 +639,41 @@ private fun ReaderScreenContent(
 
     // Main Mushaf page area stays fixed unless shifted upward to keep selected ayahs visible above insights sheet
     if (((!isHomeOpen && !isIndexOpen && !isQiblaOpen) || hasSelectedSurah) && hasDownloadedMushaf) {
-      ReaderPagerHost(
-        currentPage = uiState.currentPage,
-        totalPages = activeTotalPages,
-        effectiveTwoPageMode = effectiveTwoPageMode,
-        backgroundTheme = uiState.backgroundTheme,
-        bookmarkSet = bookmarkSet,
-        isDarkTheme = isDarkTheme,
-        isPdfMode = uiState.activeMushafIsPdf,
-        isExtendedDirectPdf = uiState.suppressMadinahMetadataForActivePdf,
-        pageNumberOffset = uiState.activePageNumberOffset,
-        settledAvailWidthDp = maxWidth,
-        settledAvailHeightDp = maxHeight.coerceAtLeast(1.dp),
-        pagesStateFlow = viewModel.pagesState,
-        activePlayingVerseKeyProvider = activePlayingVerseKeyProvider,
-        selectedVerseKeysProvider = selectedVerseKeysProvider,
-        onUpdateRenderSpec = remember(viewModel) { { w, h, d, fs, twoPage -> viewModel.updatePageRenderSpec(w, h, d, fs, twoPage) } },
-        onPageChanged = onPageChangedCallback,
-        onToggleBookmark = onToggleBookmark,
-        onRetry = onRetryPage,
-        onNonWordTapped = onNonWordTapped,
-        onWordTapped = onWordTapped,
-        onWordLongPressed = onWordLongPressed,
-        onSelectionHandleDragged = onSelectionHandleDragged,
-        onSelectionBoundsChanged = onSelectionBoundsChanged,
-        modifier = Modifier
-          .fillMaxSize()
-          .clipToBounds()
-          .graphicsLayer { translationY = -animatedPageShiftPx },
-      )
+      androidx.compose.runtime.key(
+        uiState.activeMushafIsPdf,
+        uiState.activePdfMushafId,
+        uiState.mushafEdition,
+      ) {
+        ReaderPagerHost(
+          currentPage = uiState.currentPage,
+          totalPages = activeTotalPages,
+          effectiveTwoPageMode = effectiveTwoPageMode,
+          backgroundTheme = uiState.backgroundTheme,
+          bookmarkSet = bookmarkSet,
+          isDarkTheme = isDarkTheme,
+          isPdfMode = uiState.activeMushafIsPdf,
+          isExtendedDirectPdf = uiState.suppressMadinahMetadataForActivePdf,
+          pageNumberOffset = uiState.activePageNumberOffset,
+          settledAvailWidthDp = maxWidth,
+          settledAvailHeightDp = maxHeight.coerceAtLeast(1.dp),
+          pagesStateFlow = viewModel.pagesState,
+          activePlayingVerseKeyProvider = activePlayingVerseKeyProvider,
+          selectedVerseKeysProvider = selectedVerseKeysProvider,
+          onUpdateRenderSpec = remember(viewModel) { { w, h, d, fs, twoPage -> viewModel.updatePageRenderSpec(w, h, d, fs, twoPage) } },
+          onPageChanged = onPageChangedCallback,
+          onToggleBookmark = onToggleBookmark,
+          onRetry = onRetryPage,
+          onNonWordTapped = onNonWordTapped,
+          onWordTapped = onWordTapped,
+          onWordLongPressed = onWordLongPressed,
+          onSelectionHandleDragged = onSelectionHandleDragged,
+          onSelectionBoundsChanged = onSelectionBoundsChanged,
+          modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .graphicsLayer { translationY = -animatedPageShiftPx },
+        )
+      }
 
       // Top overlay bar (slides down from top without shifting the page)
       AnimatedVisibility(

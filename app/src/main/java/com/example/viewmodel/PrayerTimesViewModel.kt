@@ -497,6 +497,7 @@ class PrayerTimesViewModel(application: Application) : AndroidViewModel(applicat
       inMemorySchedule = computed
       preferences.saveCachedPrayerSchedule(computed)
       rebuildUiSnapshot(latestPrefs.copy(settings = settings, cachedSchedule = computed))
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
     _uiState.update { it.copy(isComputingSchedule = false) }
   }

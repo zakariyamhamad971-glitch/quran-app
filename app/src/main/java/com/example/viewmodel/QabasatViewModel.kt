@@ -417,6 +417,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private var creditsJob: Job? = null
   private var recitersJob: Job? = null
   private var pdfManifestJob: Job? = null
+  private var bootstrapJob: Job? = null
   private var hasAttemptedManifestNetworkRefresh: Boolean = false
 
   init {
@@ -646,7 +647,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun bootstrap() {
-    viewModelScope.launch {
+    bootstrapJob = viewModelScope.launch {
       StartupStabilityManager.setStage(getApplication(), StartupStabilityManager.STAGE_DATASTORE)
       preferences.clearDerivedPreferencesIfRequested(getApplication())
       val saved: PersistedReaderState = preferences.stateFlow.first()
@@ -870,6 +871,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         }
         reloadRecitersForCurrentState(forceRefresh = false)
       }
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
   }
 
@@ -904,6 +906,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         }
         reloadRecitersForCurrentState(forceRefresh = false)
       }
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
   }
 
@@ -928,6 +931,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       }
       val nextSpec = rebuildRenderSpec()
       onRenderSpecUpdated(nextSpec)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
   }
 
@@ -1027,7 +1031,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     pdfMushafRepository.loadThumbnail(entry)
 
   fun downloadPdfMushafOffline(entry: PdfMushafEntry) {
-    pdfMushafRepository.startOfflineDownload(entry)
+    pdfMushafRepository.startOfflineDownload(entry) {
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
+    }
   }
 
   fun forceUpdatePdfMushaf(entry: PdfMushafEntry) {
@@ -1069,6 +1075,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       if (_uiState.value.activeMushafIsPdf && _uiState.value.activePdfMushafId == entry.id) {
         activeRenderSpec = rebuildRenderSpec()
       }
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
   }
 
@@ -1099,7 +1106,98 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       }
       onRenderSpecUpdated(rebuildRenderSpec())
       reloadRecitersForCurrentState(forceRefresh = false)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
+  }
+
+  suspend fun openFromWidget(
+    isPdf: Boolean,
+    mushafId: String?,
+    pageIndex: Int,
+  ): Boolean {
+    bootstrapJob?.join()
+    val saved = preferences.stateFlow.first()
+    val manifest = _uiState.value.pdfMushafs.ifEmpty {
+      runCatching { pdfMushafRepository.readCachedManifestOrEmpty() }.getOrDefault(emptyList())
+    }
+
+    if (isPdf && !mushafId.isNullOrBlank()) {
+      val normTargetId = ColorsGuideParser.normalizeId(mushafId)
+      val entry = manifest.firstOrNull { ColorsGuideParser.normalizeId(it.id) == normTargetId }
+      val localFile = entry?.let { pdfMushafRepository.getLocalOrCachedPdfFile(it.id) }
+        ?: pdfMushafRepository.getLocalOrCachedPdfFile(normTargetId)
+      if (localFile != null) {
+        val resolvedId = entry?.id ?: normTargetId
+        val wasPdf = _uiState.value.activeMushafIsPdf
+        val prevPdfId = _uiState.value.activePdfMushafId
+        if (!saved.activeMushafIsPdf || ColorsGuideParser.normalizeId(saved.activePdfMushafId) != ColorsGuideParser.normalizeId(resolvedId)) {
+          preferences.setActivePdfMushaf(resolvedId)
+        }
+        val totalPages = entry?.pages?.coerceAtLeast(1) ?: 604
+        val clamped = pageIndex.coerceIn(1, totalPages)
+        preferences.saveLastPage(clamped, totalPages)
+        preferences.saveRecentPage(clamped, totalPages)
+        _uiState.update { st ->
+          st.copy(
+            activeMushafIsPdf = true,
+            activePdfMushafId = resolvedId,
+            currentPage = clamped,
+            pdfMushafs = if (st.pdfMushafs.isEmpty()) manifest else st.pdfMushafs,
+          )
+        }
+        hasReaderActivated = true
+        val nextSpec = rebuildRenderSpec()
+        if (nextSpec != activeRenderSpec) {
+          onRenderSpecUpdated(nextSpec)
+        } else if (nextSpec.isValid) {
+          loadPageWindow(clamped, nextSpec)
+        }
+        if (!wasPdf || ColorsGuideParser.normalizeId(prevPdfId) != ColorsGuideParser.normalizeId(resolvedId)) {
+          reloadRecitersForCurrentState(forceRefresh = false)
+        }
+        com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
+        return true
+      }
+    }
+
+    val downloadedTextIds = saved.downloadedMushafIds
+    val targetTextId = when {
+      !isPdf && !mushafId.isNullOrBlank() && downloadedTextIds.contains(mushafId) -> mushafId
+      !isPdf && downloadedTextIds.contains(saved.activeMushafId) -> saved.activeMushafId
+      !isPdf -> downloadedTextIds.firstOrNull()
+      else -> null
+    }
+    if (targetTextId != null) {
+      val item = MushafRegistry.getById(targetTextId)
+      val wasPdf = _uiState.value.activeMushafIsPdf
+      if (saved.activeMushafIsPdf || saved.activeMushafId != item.id) {
+        preferences.setActiveTextMushaf(item.id, item.edition)
+      }
+      val clamped = pageIndex.coerceIn(1, 604)
+      preferences.saveLastPage(clamped, 604)
+      preferences.saveRecentPage(clamped, 604)
+      _uiState.update { st ->
+        st.copy(
+          mushafEdition = item.edition,
+          activeMushafIsPdf = false,
+          currentPage = clamped,
+        )
+      }
+      hasReaderActivated = true
+      val nextSpec = rebuildRenderSpec()
+      if (nextSpec != activeRenderSpec) {
+        onRenderSpecUpdated(nextSpec)
+      } else if (nextSpec.isValid) {
+        loadPageWindow(clamped, nextSpec)
+      }
+      if (wasPdf) {
+        reloadRecitersForCurrentState(forceRefresh = false)
+      }
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
+      return true
+    }
+
+    return false
   }
 
   fun retryOfflineSetup() {
@@ -1115,7 +1213,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (current != _uiState.value.currentPage) {
       _uiState.update { it.copy(currentPage = current) }
     }
-    viewModelScope.launch { preferences.saveRecentPage(current, totalPages) }
+    viewModelScope.launch {
+      preferences.saveRecentPage(current, totalPages)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
+    }
     val spec = activeRenderSpec
     if (spec.isValid) {
       loadPageWindow(current, spec)
@@ -1463,6 +1564,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       preferences.saveLastPage(clamped, totalPages)
       preferences.saveRecentPage(clamped, totalPages)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
     if (spec.isValid) {
       loadPageWindow(clamped, spec)
@@ -1477,6 +1579,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       preferences.saveLastPage(clamped, totalPages)
       preferences.saveRecentPage(clamped, totalPages)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
     val spec = activeRenderSpec
     if (spec.isValid) {
@@ -1505,6 +1608,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       if (preferences.stateFlow.first().downloadedMushafIds.contains(item.id)) {
         preferences.setActiveTextMushaf(item.id, edition)
       }
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
     val nextSpec = rebuildRenderSpec()
     if (nextSpec != activeRenderSpec) {

@@ -56,4 +56,15 @@
     <string name="nav_alarms">المنبهات</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="custom_adhans_section_title">أذاني</string>
+    <string name="widget_label">قبسات – المواقيت</string>
+    <string name="widget_description">عرض الصلاة القادمة والعد التنازلي والتاريخ الهجري وآخر قراءة في المصحف بدون إنترنت</string>
+    <string name="widget_next_prayer_fallback">الصلاة القادمة</string>
+    <string name="widget_missing_location">اضبط الموقع من التطبيق</string>
+    <string name="widget_start_reading">ابدأ القراءة</string>
+    <string name="widget_preview_prayer_name">العصر</string>
+    <string name="widget_preview_prayer_time">٣:٤٢ م</string>
+    <string name="widget_preview_countdown">متبقي ٠١:١٨:٤٣</string>
+    <string name="widget_preview_hijri">١٥ جمادى الآخرة ١٤٤٨ هـ</string>
+    <string name="widget_preview_mushaf">مصحف المدينة ١٤٢١</string>
+    <string name="widget_preview_last_read">آخر قراءة: سورة الكهف • ص ٢٩٣</string>
 </resources>

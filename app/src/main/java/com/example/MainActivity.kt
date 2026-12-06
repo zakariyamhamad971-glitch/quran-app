@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.view.WindowCompat
@@ -21,8 +22,20 @@ import com.example.ui.CrashReportActivity
 import com.example.ui.ReaderScreen
 import com.example.ui.theme.QabasatTheme
 import com.example.viewmodel.QabasatViewModel
+import com.example.widget.PrayerWidgetUpdater
+
+data class WidgetNavRequest(
+  val eventId: Long,
+  val openReader: Boolean,
+  val isPdf: Boolean = false,
+  val mushafId: String? = null,
+  val pageIndex: Int = 1,
+)
 
 class MainActivity : ComponentActivity() {
+  private val widgetNavRequestState = mutableStateOf<WidgetNavRequest?>(null)
+  private var nextWidgetEventId = 1L
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -37,6 +50,10 @@ class MainActivity : ComponentActivity() {
       }
     }
     applyImmersiveSystemBars()
+
+    if (savedInstanceState == null) {
+      handleWidgetIntent(intent)
+    }
 
     val hasPendingCrash = runCatching {
       StartupStabilityManager.consumePendingCrashReport(this)
@@ -65,9 +82,50 @@ class MainActivity : ComponentActivity() {
           backgroundTheme = themeState.first,
           darkTheme = themeState.second,
         ) {
-          ReaderScreen(viewModel = qabasatViewModel)
+          ReaderScreen(
+            viewModel = qabasatViewModel,
+            widgetNavRequest = widgetNavRequestState.value,
+            onConsumeWidgetNavRequest = { widgetNavRequestState.value = null },
+          )
         }
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleWidgetIntent(intent)
+  }
+
+  private fun handleWidgetIntent(intent: Intent?) {
+    val parsed = parseWidgetIntent(intent) ?: return
+    widgetNavRequestState.value = parsed
+  }
+
+  private fun parseWidgetIntent(intent: Intent?): WidgetNavRequest? {
+    if (intent == null) return null
+    val action = intent.action
+    val destExtra = intent.getStringExtra(PrayerWidgetUpdater.EXTRA_WIDGET_DESTINATION)
+    return when {
+      action == PrayerWidgetUpdater.ACTION_WIDGET_OPEN_READER ||
+        destExtra == PrayerWidgetUpdater.DEST_OPEN_READER -> {
+        WidgetNavRequest(
+          eventId = nextWidgetEventId++,
+          openReader = true,
+          isPdf = intent.getBooleanExtra(PrayerWidgetUpdater.EXTRA_WIDGET_MUSHAF_IS_PDF, false),
+          mushafId = intent.getStringExtra(PrayerWidgetUpdater.EXTRA_WIDGET_MUSHAF_ID),
+          pageIndex = intent.getIntExtra(PrayerWidgetUpdater.EXTRA_WIDGET_PAGE_INDEX, 1),
+        )
+      }
+      action == PrayerWidgetUpdater.ACTION_WIDGET_OPEN_PRAYERS ||
+        destExtra == PrayerWidgetUpdater.DEST_HOME_PRAYERS -> {
+        WidgetNavRequest(
+          eventId = nextWidgetEventId++,
+          openReader = false,
+        )
+      }
+      else -> null
     }
   }
 

@@ -201,6 +201,7 @@ object AdhanAlarmScheduler {
       )
 
       ensureDailyWorkerScheduled(appCtx)
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(appCtx)
     }
   }
 

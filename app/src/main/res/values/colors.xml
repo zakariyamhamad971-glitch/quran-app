@@ -11,4 +11,15 @@
     <color name="prayer_notif_text_primary">#FF111816</color>
     <color name="prayer_notif_text_secondary">#FF4A5552</color>
     <color name="prayer_notif_divider">#1F000000</color>
+    <color name="widget_surface_bg">#FFF7F3EA</color>
+    <color name="widget_surface_stroke">#3812403C</color>
+    <color name="widget_header_pill_bg">#FF12403C</color>
+    <color name="widget_header_pill_text">#FFFFFFFF</color>
+    <color name="widget_text_primary">#FF0E2B28</color>
+    <color name="widget_text_secondary">#FF3E524E</color>
+    <color name="widget_accent_green">#FF12403C</color>
+    <color name="widget_countdown_gold">#FF8C6A00</color>
+    <color name="widget_last_read_bg">#FFEAE3D2</color>
+    <color name="widget_last_read_stroke">#388C6A00</color>
+    <color name="widget_divider">#2212403C</color>
 </resources>

@@ -41,6 +41,7 @@ class DailyAdhanRescheduleWorker(
         persisted = persisted.copy(cachedSchedule = schedule),
         repository = repository,
       )
+      com.example.widget.PrayerWidgetUpdater.requestRefresh(appCtx)
       Result.success()
     } catch (e: CancellationException) {
       throw e
