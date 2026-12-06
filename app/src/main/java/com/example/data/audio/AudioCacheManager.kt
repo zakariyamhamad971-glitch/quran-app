@@ -5,6 +5,13 @@ import android.os.StatFs
 import androidx.compose.runtime.Immutable
 import com.example.data.integrity.Sha256Integrity
 import com.example.data.quran.QuranApiClient
+import com.example.data.storage.InsufficientStorageSpaceException
+import com.example.data.storage.ResolvedStorageFile
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageTargetKind
+import com.example.data.storage.StorageUnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -33,7 +40,10 @@ class LowStorageException(message: String) : IOException(message)
 
 class PermanentHttpException(val statusCode: Int, message: String) : IOException(message)
 
-class AudioCacheManager(context: Context) {
+class AudioCacheManager(
+  context: Context,
+  private val storageManager: StorageLocationManager? = null,
+) {
   private val appContext = context.applicationContext
   private val audioRoot = File(appContext.filesDir, "audio_cache").apply { mkdirs() }
 
@@ -64,7 +74,10 @@ class AudioCacheManager(context: Context) {
 
     fun getInstance(context: Context): AudioCacheManager {
       return sharedInstance ?: synchronized(this) {
-        sharedInstance ?: AudioCacheManager(context).also { sharedInstance = it }
+        sharedInstance ?: AudioCacheManager(
+          context = context,
+          storageManager = StorageLocationManager.getInstance(context),
+        ).also { sharedInstance = it }
       }
     }
 
@@ -83,7 +96,7 @@ class AudioCacheManager(context: Context) {
 
   suspend fun refreshDownloadedKeys(force: Boolean = false) {
     if (keysWarmed && !force) return
-    val scan = withContext(Dispatchers.IO) { scanAudioRoot() }
+    val scan = withContext(Dispatchers.IO) { scanAllAudioSources() }
     _downloadedKeys.value = scan.first
     _reciterSummaries.value = scan.second
     keysWarmed = true
@@ -114,12 +127,22 @@ class AudioCacheManager(context: Context) {
 
   fun isSurahCachedQuick(reciterKey: String, surahId: Int): Boolean {
     val key = cacheKey(reciterKey, surahId)
-    if (_downloadedKeys.value.contains(key)) {
-      val file = File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3")
-      if (file.exists() && file.length() > 1024L) return true
-    }
     val file = File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3")
-    return file.exists() && file.length() > 1024L
+    if (file.exists() && file.length() > 1024L) return true
+    if (storageManager != null) {
+      val sdDirs = storageManager.detectRemovableSdVolumes()
+      for (vol in sdDirs) {
+        val sdFile = File(File(File(vol.rootDirPath, StorageCategory.RECITERS.subDirName), reciterKey), "${padSurahId(surahId)}.mp3")
+        if (sdFile.exists() && sdFile.length() > 1024L) return true
+      }
+      val itemKey = StorageLocationManager.buildItemKey(StorageCategory.RECITERS, key)
+      val loc = storageManager.state.value.itemLocations[itemKey]
+      val unavailable = storageManager.state.value.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty()
+      if (loc != null && !unavailable.contains(itemKey) && _downloadedKeys.value.contains(key)) {
+        return true
+      }
+    }
+    return false
   }
 
   fun availableStorageBytes(): Long {
@@ -129,49 +152,117 @@ class AudioCacheManager(context: Context) {
     }.getOrElse { Long.MAX_VALUE }
   }
 
-  private fun scanAudioRoot(): Pair<Set<String>, Map<String, ReciterStorageSummary>> {
+  private fun collectLocalAudioDirs(): List<File> {
+    val dirs = mutableListOf(audioRoot)
+    storageManager?.detectRemovableSdVolumes()?.forEach { vol ->
+      val dir = File(vol.rootDirPath, StorageCategory.RECITERS.subDirName)
+      if (dir.exists() && dir.isDirectory) dirs.add(dir)
+    }
+    return dirs
+  }
+
+  private suspend fun scanAllAudioSources(): Pair<Set<String>, Map<String, ReciterStorageSummary>> {
     val keys = mutableSetOf<String>()
-    val summaries = mutableMapOf<String, ReciterStorageSummary>()
-    audioRoot.listFiles()?.forEach { reciterDir ->
-      if (reciterDir.isDirectory) {
-        val rKey = reciterDir.name
-        val surahs = mutableSetOf<Int>()
-        var totalSize = 0L
-        reciterDir.listFiles()?.forEach { file ->
-          if (file.isFile && file.extension == "mp3" && file.length() > 1024L) {
-            val surah = file.nameWithoutExtension.toIntOrNull()
-            if (surah != null && surah in 1..114) {
-              keys.add(cacheKey(rKey, surah))
+    val surahsByReciter = linkedMapOf<String, MutableSet<Int>>()
+    val bytesByReciter = linkedMapOf<String, Long>()
+
+    for (root in collectLocalAudioDirs()) {
+      root.listFiles()?.forEach { reciterDir ->
+        if (reciterDir.isDirectory) {
+          val rKey = reciterDir.name
+          val surahs = surahsByReciter.getOrPut(rKey) { mutableSetOf() }
+          var totalSize = bytesByReciter[rKey] ?: 0L
+          reciterDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.extension == "mp3" && file.length() > 1024L) {
+              val surah = file.nameWithoutExtension.toIntOrNull()
+              if (surah != null && surah in 1..114) {
+                val key = cacheKey(rKey, surah)
+                if (keys.add(key)) {
+                  surahs.add(surah)
+                  totalSize += file.length()
+                }
+              }
+            }
+          }
+          if (surahs.isNotEmpty()) {
+            bytesByReciter[rKey] = totalSize
+          }
+        }
+      }
+    }
+
+    val mgr = storageManager
+    if (mgr != null) {
+      val st = mgr.state.value
+      val safTargets = buildList {
+        val eff = st.effectiveTarget(StorageCategory.RECITERS)
+        if (eff.kind == StorageTargetKind.SAF_TREE) add(eff)
+        if (st.globalTarget.kind == StorageTargetKind.SAF_TREE) add(st.globalTarget)
+        st.itemLocations.values
+          .filter { it.category == StorageCategory.RECITERS && it.target.kind == StorageTargetKind.SAF_TREE }
+          .forEach { add(it.target) }
+      }.distinctBy { it.storageId }
+
+      for (target in safTargets) {
+        val safMap = runCatching { mgr.scanSafAudioFiles(target) }.getOrDefault(emptyMap())
+        for ((rKey, entries) in safMap) {
+          val surahs = surahsByReciter.getOrPut(rKey) { mutableSetOf() }
+          for ((surah, uri) in entries) {
+            val key = cacheKey(rKey, surah)
+            if (keys.add(key)) {
               surahs.add(surah)
-              totalSize += file.length()
+              mgr.recordItemLocation(
+                category = StorageCategory.RECITERS,
+                itemId = key,
+                target = target,
+                relativePath = "$rKey/${padSurahId(surah)}.mp3",
+                safDocumentUri = uri.toString(),
+              )
             }
           }
         }
-        if (surahs.isNotEmpty()) {
-          summaries[rKey] = ReciterStorageSummary(
-            downloadedSurahs = surahs,
-            totalBytes = totalSize,
-          )
-        }
+      }
+    }
+
+    val summaries = linkedMapOf<String, ReciterStorageSummary>()
+    for ((rKey, surahs) in surahsByReciter) {
+      if (surahs.isNotEmpty()) {
+        summaries[rKey] = ReciterStorageSummary(
+          downloadedSurahs = surahs,
+          totalBytes = bytesByReciter[rKey] ?: 0L,
+        )
       }
     }
     return keys to summaries
   }
 
   private fun recomputeReciterSummary(reciterKey: String) {
-    val dir = File(audioRoot, reciterKey)
-    if (!dir.exists() || !dir.isDirectory) {
-      _reciterSummaries.update { it - reciterKey }
-      return
-    }
     val surahs = mutableSetOf<Int>()
     var totalSize = 0L
-    dir.listFiles()?.forEach { file ->
-      if (file.isFile && file.extension == "mp3" && file.length() > 1024L) {
-        val surah = file.nameWithoutExtension.toIntOrNull()
-        if (surah != null && surah in 1..114) {
-          surahs.add(surah)
-          totalSize += file.length()
+    for (root in collectLocalAudioDirs()) {
+      val dir = File(root, reciterKey)
+      if (!dir.exists() || !dir.isDirectory) continue
+      dir.listFiles()?.forEach { file ->
+        if (file.isFile && file.extension == "mp3" && file.length() > 1024L) {
+          val surah = file.nameWithoutExtension.toIntOrNull()
+          if (surah != null && surah in 1..114 && surahs.add(surah)) {
+            totalSize += file.length()
+          }
+        }
+      }
+    }
+    if (storageManager != null) {
+      val prefix = "reciters:${reciterKey}_"
+      val unavailable = storageManager.state.value.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty()
+      for (loc in storageManager.state.value.itemLocations.values) {
+        if (loc.itemKey.startsWith(prefix) &&
+          loc.target.kind == StorageTargetKind.SAF_TREE &&
+          !unavailable.contains(loc.itemKey)
+        ) {
+          val s = loc.relativePath.substringAfterLast('/').removeSuffix(".mp3").toIntOrNull()
+          if (s != null && s in 1..114) {
+            surahs.add(s)
+          }
         }
       }
     }
@@ -184,36 +275,89 @@ class AudioCacheManager(context: Context) {
     }
   }
 
-  suspend fun getLocalAudioFileIfValid(reciterKey: String, surahId: Int): File? = withContext(Dispatchers.IO) {
-    val file = File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3")
-    val hashF = File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.sha256")
-    if (!file.exists() || file.length() <= 1024L) return@withContext null
-    if (hashF.exists()) {
-      val expected = runCatching { hashF.readText().trim().lowercase() }.getOrNull()
-      val actual = runCatching { Sha256Integrity.sha256Hex(file) }.getOrNull()
-      if (expected != null && actual != null && expected != actual) {
-        file.delete()
-        hashF.delete()
-        _downloadedKeys.update { it - cacheKey(reciterKey, surahId) }
-        recomputeReciterSummary(reciterKey)
-        return@withContext null
+  suspend fun getLocalAudioSourceIfValid(reciterKey: String, surahId: Int): ResolvedStorageFile? =
+    withContext(Dispatchers.IO) {
+      val key = cacheKey(reciterKey, surahId)
+      val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
+      val shaRelPath = "$relPath.sha256"
+
+      fun validateLocalPair(mp3: File): Boolean {
+        if (!mp3.exists() || mp3.length() <= 1024L) return false
+        val localHashFile = File(mp3.parentFile, "${mp3.name}.sha256")
+        val internalHashFile = File(audioRoot, shaRelPath)
+        val hashF = when {
+          localHashFile.exists() -> localHashFile
+          internalHashFile.exists() -> internalHashFile
+          else -> null
+        }
+        if (hashF != null) {
+          val expected = runCatching { hashF.readText().trim().lowercase() }.getOrNull()
+          val actual = runCatching { Sha256Integrity.sha256Hex(mp3) }.getOrNull()
+          if (expected != null && actual != null && expected != actual) {
+            runCatching { mp3.delete() }
+            runCatching { hashF.delete() }
+            _downloadedKeys.update { it - key }
+            recomputeReciterSummary(reciterKey)
+            return false
+          }
+        }
+        return true
       }
+
+      val internalFile = File(audioRoot, relPath)
+      if (validateLocalPair(internalFile)) {
+        return@withContext ResolvedStorageFile.LocalFile(internalFile, StorageTarget.INTERNAL_DEFAULT)
+      }
+
+      if (storageManager != null) {
+        val resolved = storageManager.findExistingItem(
+          category = StorageCategory.RECITERS,
+          itemId = key,
+          relativePath = relPath,
+          validator = { f -> validateLocalPair(f) },
+          safValidator = { _, size -> size > 1024L },
+        )
+        if (resolved != null) return@withContext resolved
+      }
+      null
     }
-    file
+
+  suspend fun getLocalAudioFileIfValid(reciterKey: String, surahId: Int): File? {
+    val resolved = getLocalAudioSourceIfValid(reciterKey, surahId)
+    return (resolved as? ResolvedStorageFile.LocalFile)?.file
   }
 
   suspend fun downloadSurah(
     reciterKey: String,
     surahId: Int,
     url: String,
+    targetOverride: StorageTarget? = null,
     onProgress: ((Float) -> Unit)? = null,
   ): Result<File> = withContext(Dispatchers.IO) {
     val key = cacheKey(reciterKey, surahId)
-    val availBefore = availableStorageBytes()
-    if (availBefore < MIN_FREE_STORAGE_BYTES) {
-      return@withContext Result.failure(
-        LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل"),
-      )
+    val chosenTarget = targetOverride
+      ?: storageManager?.state?.value?.effectiveTarget(StorageCategory.RECITERS)
+      ?: StorageTarget.INTERNAL_DEFAULT
+
+    if (storageManager != null) {
+      val precheck = storageManager.ensureFreeSpace(chosenTarget, StorageCategory.RECITERS, MIN_FREE_STORAGE_BYTES)
+      if (precheck.isFailure) {
+        val err = precheck.exceptionOrNull()
+        return@withContext Result.failure(
+          when (err) {
+            is StorageUnavailableException -> err
+            is InsufficientStorageSpaceException -> LowStorageException(err.message ?: "مساحة التخزين منخفضة")
+            else -> LowStorageException(err?.message ?: "مساحة التخزين منخفضة، تعذر إكمال التحميل")
+          },
+        )
+      }
+    } else {
+      val availBefore = availableStorageBytes()
+      if (availBefore < MIN_FREE_STORAGE_BYTES) {
+        return@withContext Result.failure(
+          LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل"),
+        )
+      }
     }
 
     updateProgress(key, 0.01f)
@@ -280,6 +424,17 @@ class AudioCacheManager(context: Context) {
         ) {
           throw LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل")
         }
+        if (storageManager != null && chosenTarget.kind != StorageTargetKind.INTERNAL && remainingNeeded > 0L) {
+          val extCheck = storageManager.ensureFreeSpace(chosenTarget, StorageCategory.RECITERS, remainingNeeded)
+          if (extCheck.isFailure) {
+            val err = extCheck.exceptionOrNull()
+            when (err) {
+              is StorageUnavailableException -> throw err
+              is InsufficientStorageSpaceException -> throw LowStorageException(err.message ?: "مساحة التخزين منخفضة")
+              else -> throw LowStorageException(err?.message ?: "مساحة التخزين منخفضة، تعذر إكمال التحميل")
+            }
+          }
+        }
 
         if (!isResumingPartial && tmp.exists()) {
           tmp.delete()
@@ -337,25 +492,54 @@ class AudioCacheManager(context: Context) {
         }
 
         val hash = Sha256Integrity.sha256Hex(tmp)
-        val shaOut = shaFile(reciterKey, surahId)
-        val shaTmp = File(shaOut.parentFile, "${shaOut.name}.tmp")
-        shaTmp.writeText(hash)
-        if (shaOut.exists()) shaOut.delete()
-        if (!shaTmp.renameTo(shaOut)) {
-          shaOut.writeText(hash)
-          shaTmp.delete()
-        }
+        val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
+        val resultFile: File = if (chosenTarget.kind == StorageTargetKind.INTERNAL || storageManager == null) {
+          val shaOut = shaFile(reciterKey, surahId)
+          val shaTmp = File(shaOut.parentFile, "${shaOut.name}.tmp")
+          shaTmp.writeText(hash)
+          if (shaOut.exists()) shaOut.delete()
+          if (!shaTmp.renameTo(shaOut)) {
+            shaOut.writeText(hash)
+            shaTmp.delete()
+          }
 
-        if (dest.exists()) dest.delete()
-        if (!tmp.renameTo(dest)) {
-          tmp.copyTo(dest, overwrite = true)
+          if (dest.exists()) dest.delete()
+          if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+          }
+          storageManager?.recordItemLocation(
+            category = StorageCategory.RECITERS,
+            itemId = key,
+            target = StorageTarget.INTERNAL_DEFAULT,
+            relativePath = relPath,
+            safDocumentUri = null,
+          )
+          dest
+        } else {
+          val written = storageManager.writeFromLocalSourceToTarget(
+            sourceFile = tmp,
+            category = StorageCategory.RECITERS,
+            itemId = key,
+            relativePath = relPath,
+            target = chosenTarget,
+            mimeType = "audio/mpeg",
+          ).getOrThrow()
           tmp.delete()
+          if (written is ResolvedStorageFile.LocalFile) {
+            runCatching {
+              File(written.file.parentFile, "${written.file.name}.sha256").writeText(hash)
+            }
+            written.file
+          } else {
+            dest
+          }
         }
 
         _downloadedKeys.update { it + key }
         recomputeReciterSummary(reciterKey)
         clearProgress(key)
-        dest
+        resultFile
       }
 
       Result.success(finalFile)
@@ -373,10 +557,24 @@ class AudioCacheManager(context: Context) {
   }
 
   suspend fun deleteCachedSurah(reciterKey: String, surahId: Int) = withContext(Dispatchers.IO) {
+    val key = cacheKey(reciterKey, surahId)
+    val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3").delete()
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.sha256").delete()
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.tmp").delete()
-    _downloadedKeys.update { it - cacheKey(reciterKey, surahId) }
+    storageManager?.deleteItemEverywhere(
+      category = StorageCategory.RECITERS,
+      itemId = key,
+      relativePathOrDir = relPath,
+      isDirectory = false,
+    )
+    storageManager?.deleteItemEverywhere(
+      category = StorageCategory.RECITERS,
+      itemId = "${key}_sha",
+      relativePathOrDir = "$relPath.sha256",
+      isDirectory = false,
+    )
+    _downloadedKeys.update { it - key }
     recomputeReciterSummary(reciterKey)
   }
 
@@ -384,6 +582,19 @@ class AudioCacheManager(context: Context) {
     val dir = File(audioRoot, reciterKey)
     if (dir.exists()) {
       dir.deleteRecursively()
+    }
+    if (storageManager != null) {
+      storageManager.deleteItemEverywhere(
+        category = StorageCategory.RECITERS,
+        itemId = reciterKey,
+        relativePathOrDir = reciterKey,
+        isDirectory = true,
+      )
+      val prefixKey = "reciters:${reciterKey}_"
+      val trackedIds = storageManager.state.value.itemLocations.keys
+        .filter { it.startsWith(prefixKey) }
+        .map { it.removePrefix("reciters:") }
+      trackedIds.forEach { id -> storageManager.removeItemLocation(StorageCategory.RECITERS, id) }
     }
     val prefix = "${reciterKey}_"
     _downloadedKeys.update { current -> current.filterNot { it.startsWith(prefix) }.toSet() }

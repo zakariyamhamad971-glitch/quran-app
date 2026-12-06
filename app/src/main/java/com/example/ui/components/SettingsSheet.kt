@@ -1,6 +1,13 @@
 package com.example.ui.components
 
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,34 +18,35 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,36 +58,38 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.data.audio.AudioCacheManager
-import com.example.data.audio.AudioRepository
+import com.example.R
 import com.example.data.audio.ReciterStorageSummary
-import com.example.data.audio.SurahDownloadStatus
 import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
 import com.example.data.prefs.BackgroundTheme
@@ -87,7 +97,12 @@ import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
 import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafEdition
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTarget
 import com.example.ui.theme.AmiriFontFamily
+import com.example.widget.PrayerTimesWidgetProvider
+import com.example.widget.PrayerWidgetUpdater
 
 internal object BetaUnlockTapTracker {
   const val REQUIRED_TAPS = 10
@@ -163,9 +178,26 @@ fun SettingsSheet(
   isExtendedQiraatMushaf: Boolean = false,
   extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
   onSelectExtendedPdfPageSizeMode: (ExtendedPdfPageSizeMode) -> Unit = {},
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  onRefreshStorageHealth: () -> Unit = {},
+  onSetGlobalStorageTarget: (StorageTarget) -> Unit = {},
+  onSetCategoryStorageTarget: (StorageCategory, StorageTarget?) -> Unit = { _, _ -> },
+  onSetAllowExternalForTextMushafs: (Boolean) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafTreeAndSelect: (Uri, StorageCategory?) -> Unit = { _, _ -> },
+  onRegisterSafTreeForMigration: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
+  onStartMigrateExistingContent: (StorageTarget) -> Unit = {},
+  onCancelStorageMigration: () -> Unit = {},
+  onConfirmDeleteMigratedSources: () -> Unit = {},
+  onKeepMigratedSources: () -> Unit = {},
+  onDismissStorageMigrationStatus: () -> Unit = {},
 ) {
   BackHandler(onBack = onDismiss)
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val context = LocalContext.current
+  LaunchedEffect(Unit) {
+    onRefreshStorageHealth()
+  }
+
   var tapState by remember(isBetaChannelUnlocked, isBetaChannelEnabled) {
     mutableStateOf(
       BetaUnlockTapTracker.TapState(
@@ -174,6 +206,7 @@ fun SettingsSheet(
     )
   }
   var showDeleteTajweedConfirm by remember { mutableStateOf(false) }
+  var showManualWidgetDialog by remember { mutableStateOf(false) }
 
   val isMadinahDownloaded = downloadedTextMushafIds.contains("madinah_1421")
   val isTajweedDownloaded = downloadedTextMushafIds.contains("tajweed_v4")
@@ -181,26 +214,63 @@ fun SettingsSheet(
     (activeTextMushafId == "tajweed_v4" || activeMushafEdition == MushafEdition.TAJWEED_V4)
   val isMadinahSelected = !activeMushafIsPdf && !isTajweedSelected
 
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surface,
-  ) {
-    LazyColumn(
+  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    Surface(
+      color = MaterialTheme.colorScheme.background,
       modifier = Modifier
-        .fillMaxWidth()
-        .fillMaxHeight(0.92f)
-        .padding(horizontal = 18.dp),
-      contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+        .fillMaxSize()
+        .testTag("settings_fullscreen_screen"),
     ) {
-      item(key = "header") {
-        Text(
-          text = "الإعدادات",
-          style = MaterialTheme.typography.titleLarge,
-          color = MaterialTheme.colorScheme.primary,
-        )
-      }
+      Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+          Column {
+            TopAppBar(
+              title = {
+                Text(
+                  text = "الإعدادات",
+                  style = MaterialTheme.typography.titleLarge.copy(fontFamily = AmiriFontFamily),
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              },
+              navigationIcon = {
+                IconButton(
+                  onClick = onDismiss,
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("settings_back_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "رجوع",
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              },
+              colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+              ),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+          }
+        },
+      ) { innerPadding ->
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding),
+          contentAlignment = Alignment.TopCenter,
+        ) {
+          LazyColumn(
+            modifier = Modifier
+              .widthIn(max = 720.dp)
+              .fillMaxSize()
+              .padding(horizontal = 18.dp),
+            contentPadding = PaddingValues(top = 14.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
 
       // Light / Dark mode toggle
       item(key = "dark_mode") {
@@ -304,10 +374,7 @@ fun SettingsSheet(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Button(
-                onClick = {
-                  onDismiss()
-                  onOpenMushafsManager()
-                },
+                onClick = onOpenMushafsManager,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                   .fillMaxWidth()
@@ -457,10 +524,7 @@ fun SettingsSheet(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
           Surface(
-            onClick = {
-              onDismiss()
-              onOpenReciterManager()
-            },
+            onClick = onOpenReciterManager,
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier
@@ -516,10 +580,7 @@ fun SettingsSheet(
           }
 
           Surface(
-            onClick = {
-              onDismiss()
-              onOpenTafsirManager()
-            },
+            onClick = onOpenTafsirManager,
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier
@@ -575,10 +636,7 @@ fun SettingsSheet(
           }
 
           Surface(
-            onClick = {
-              onDismiss()
-              onOpenAdhanSettings()
-            },
+            onClick = onOpenAdhanSettings,
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier
@@ -635,6 +693,112 @@ fun SettingsSheet(
         }
       }
 
+      // Add prayer widget to home screen + Storage location settings
+      item(key = "widget_pin_and_storage") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+          Surface(
+            onClick = {
+              val mgr = AppWidgetManager.getInstance(context)
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mgr != null && mgr.isRequestPinAppWidgetSupported) {
+                val provider = ComponentName(context, PrayerTimesWidgetProvider::class.java)
+                val successIntent = Intent(context, PrayerTimesWidgetProvider::class.java).apply {
+                  action = PrayerWidgetUpdater.ACTION_WIDGET_BOUNDARY_REFRESH
+                }
+                val successPi = PendingIntent.getBroadcast(
+                  context,
+                  9601,
+                  successIntent,
+                  PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val requested = runCatching {
+                  mgr.requestPinAppWidget(provider, null, successPi)
+                }.getOrDefault(false)
+                if (requested) {
+                  Toast.makeText(
+                    context,
+                    context.getString(R.string.settings_add_widget_toast),
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                } else {
+                  showManualWidgetDialog = true
+                }
+              } else {
+                showManualWidgetDialog = true
+              }
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("settings_add_widget_button"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Widgets,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                  Text(
+                    text = stringResource(R.string.settings_add_widget_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Spacer(Modifier.height(2.dp))
+                  Text(
+                    text = stringResource(R.string.settings_add_widget_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          StorageLocationSettingsSection(
+            storageState = storageState,
+            onSetGlobalTarget = onSetGlobalStorageTarget,
+            onSetCategoryTarget = onSetCategoryStorageTarget,
+            onSetAllowExternalForTextMushafs = onSetAllowExternalForTextMushafs,
+            onIsRiskySafUri = onIsRiskySafUri,
+            onRegisterSafTreeAndSelect = onRegisterSafTreeAndSelect,
+            onRegisterSafTreeForMigration = onRegisterSafTreeForMigration,
+            onStartMigrateExistingContent = onStartMigrateExistingContent,
+            onCancelStorageMigration = onCancelStorageMigration,
+            onConfirmDeleteMigratedSources = onConfirmDeleteMigratedSources,
+            onKeepMigratedSources = onKeepMigratedSources,
+            onDismissStorageMigrationStatus = onDismissStorageMigrationStatus,
+          )
+        }
+      }
+
       // Legend / Credits / Update / Beta / Version footer
       item(key = "footer") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -645,22 +809,20 @@ fun SettingsSheet(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             OutlinedButton(
-              onClick = {
-                onDismiss()
-                onOpenTajweedLegend()
-              },
-              modifier = Modifier.weight(1f),
+              onClick = onOpenTajweedLegend,
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize(),
             ) {
               Icon(Icons.Filled.ColorLens, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
               Text("دليل الألوان")
             }
             OutlinedButton(
-              onClick = {
-                onDismiss()
-                onOpenCredits()
-              },
-              modifier = Modifier.weight(1f),
+              onClick = onOpenCredits,
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize(),
             ) {
               Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
@@ -769,7 +931,28 @@ fun SettingsSheet(
           }
         }
       }
+          }
+        }
+      }
     }
+  }
+
+  if (showManualWidgetDialog) {
+    AlertDialog(
+      onDismissRequest = { showManualWidgetDialog = false },
+      title = { Text(stringResource(R.string.settings_add_widget_manual_title)) },
+      text = {
+        Text(stringResource(R.string.settings_add_widget_manual_steps))
+      },
+      confirmButton = {
+        TextButton(
+          onClick = { showManualWidgetDialog = false },
+          modifier = Modifier.testTag("manual_widget_steps_ok"),
+        ) {
+          Text("حسناً")
+        }
+      },
+    )
   }
 
   if (showDeleteTajweedConfirm) {

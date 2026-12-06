@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +69,10 @@ import com.example.data.quran.TafsirCatalogUiState
 import com.example.data.quran.TafsirDownloadState
 import com.example.data.quran.TafsirEditionInfo
 import com.example.data.quran.TafsirRegistryRepository
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageTargetKind
 
 private fun toArabicIndicDigitsMgr(number: Int): String {
   val digits = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
@@ -88,11 +94,30 @@ fun TafsirTranslationsManagerScreen(
   onUpdateDownloaded: (DownloadedTafsirEdition) -> Unit,
   onDeleteDownloaded: (String) -> Unit,
   onClose: () -> Unit,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  onStartOrResumeDownloadToTarget: ((TafsirEditionInfo, StorageTarget?) -> Unit)? = null,
+  onSetTafsirStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
+  onRefreshStorageHealth: () -> Unit = {},
 ) {
   BackHandler(onBack = onClose)
+  LaunchedEffect(Unit) {
+    onRefreshStorageHealth()
+  }
 
   var searchQuery by rememberSaveable { mutableStateOf("") }
   var pendingDeleteTarget by remember { mutableStateOf<DownloadedTafsirEdition?>(null) }
+  var selectedTargetOverride by remember { mutableStateOf<StorageTarget?>(null) }
+  var showUnavailableReselectPicker by remember { mutableStateOf(false) }
+  val launchReselectSaf = rememberSafTreePickerLauncher(
+    isRiskyUri = onIsRiskySafUri,
+    onConfirmedUri = { uri ->
+      val t = onRegisterSafUri(uri)
+      selectedTargetOverride = t
+      onSetTafsirStorageTarget(t)
+    },
+  )
 
   val normalizedQuery = remember(searchQuery) {
     TafsirRegistryRepository.normalizeSearchText(searchQuery)
@@ -243,6 +268,30 @@ fun TafsirTranslationsManagerScreen(
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          item(key = "tafsir_storage_chooser") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              DownloadTargetChooserRow(
+                category = StorageCategory.TAFSIR,
+                storageState = storageState,
+                selectedTargetOverride = selectedTargetOverride,
+                onSelectTargetOverride = { chosen ->
+                  selectedTargetOverride = chosen
+                  if (chosen != null) onSetTafsirStorageTarget(chosen)
+                },
+                onIsRiskySafUri = onIsRiskySafUri,
+                onRegisterSafUri = onRegisterSafUri,
+              )
+              val tafsirUnavailable = !storageState.isCategoryAvailable(StorageCategory.TAFSIR) ||
+                storageState.unavailableItemsByCategory[StorageCategory.TAFSIR].orEmpty().isNotEmpty()
+              if (tafsirUnavailable) {
+                UnavailableStorageNoticeBanner(
+                  onReselectFolder = { showUnavailableReselectPicker = true },
+                  onRetryDownload = onRetryLoadCatalog,
+                )
+              }
+            }
+          }
+
           // Section 1: الملفات المحملة
           item(key = "header_downloaded") {
             Text(
@@ -386,7 +435,10 @@ fun TafsirTranslationsManagerScreen(
                   edition = edition,
                   partialDownloaded = partial,
                   transferState = transfer,
-                  onStartOrResume = { onStartOrResumeDownload(edition) },
+                  onStartOrResume = {
+                    onStartOrResumeDownloadToTarget?.invoke(edition, selectedTargetOverride)
+                      ?: onStartOrResumeDownload(edition)
+                  },
                   onCancel = { onCancelDownload(edition.id) },
                 )
               }
@@ -423,6 +475,34 @@ fun TafsirTranslationsManagerScreen(
           Text("إلغاء")
         }
       },
+    )
+  }
+
+  if (showUnavailableReselectPicker) {
+    val current = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.TAFSIR)
+    StorageTargetPickerDialog(
+      title = "أعد اختيار مكان التحميل (التفاسير)",
+      currentTarget = current,
+      globalTarget = storageState.globalTarget,
+      allowUseGlobalOption = true,
+      isUsingGlobal = selectedTargetOverride == null && storageState.categoryOverrides[StorageCategory.TAFSIR] == null,
+      sdVolumes = storageState.sdVolumes,
+      internalFreeBytes = storageState.globalHealth.takeIf { it.target.kind == StorageTargetKind.INTERNAL }?.freeBytes ?: -1L,
+      onSelectInternal = {
+        selectedTargetOverride = StorageTarget.INTERNAL_DEFAULT
+        onSetTafsirStorageTarget(StorageTarget.INTERNAL_DEFAULT)
+      },
+      onSelectUseGlobal = {
+        selectedTargetOverride = null
+        onSetTafsirStorageTarget(null)
+      },
+      onSelectSdVolume = { vol ->
+        val t = vol.toTarget()
+        selectedTargetOverride = t
+        onSetTafsirStorageTarget(t)
+      },
+      onLaunchSafPicker = launchReselectSaf,
+      onDismiss = { showUnavailableReselectPicker = false },
     )
   }
 }

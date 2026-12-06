@@ -1262,11 +1262,13 @@ private fun ReaderScreenContent(
     }
 
     if (pendingMushafDestination != null && !hasDownloadedMushaf) {
+      val selectorStorageState by viewModel.storageState.collectAsStateWithLifecycle()
       MushafSelectorScreen(
         downloadStates = mushafDownloadStates,
         onStartDownload = remember(viewModel) { { item -> viewModel.startMushafDownload(item) } },
         onCancelDownload = remember(viewModel) { { id -> viewModel.cancelMushafDownload(id) } },
         onClose = { pendingMushafDestination = null },
+        storageState = selectorStorageState,
       )
     }
 
@@ -1863,6 +1865,7 @@ private fun ReaderTafsirManagerHost(
 ) {
   val catalogState by viewModel.tafsirCatalogState.collectAsStateWithLifecycle()
   val downloadStates by viewModel.tafsirDownloadStates.collectAsStateWithLifecycle()
+  val storageState by viewModel.storageState.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     viewModel.ensureTafsirCatalogLoaded(forceRefresh = false)
@@ -1877,6 +1880,16 @@ private fun ReaderTafsirManagerHost(
     onUpdateDownloaded = { dl -> viewModel.updateDownloadedTafsir(dl) },
     onDeleteDownloaded = { editionId -> viewModel.deleteDownloadedTafsir(editionId) },
     onClose = onClose,
+    storageState = storageState,
+    onStartOrResumeDownloadToTarget = { edition, target ->
+      viewModel.startOrResumeTafsirDownload(edition, targetOverride = target)
+    },
+    onSetTafsirStorageTarget = { target ->
+      viewModel.setCategoryStorageTarget(com.example.data.storage.StorageCategory.TAFSIR, target)
+    },
+    onIsRiskySafUri = { uri -> viewModel.isRiskySafUri(uri) },
+    onRegisterSafUri = { uri -> viewModel.registerSafTreeForTargetCallback(uri) },
+    onRefreshStorageHealth = { viewModel.refreshStorageHealth() },
   )
 }
 
@@ -1910,6 +1923,7 @@ private fun ReaderSettingsHost(
   val downloadableRecitersState by viewModel.downloadableRecitersState.collectAsStateWithLifecycle()
   val reciterSummaries by viewModel.audioReciterSummaries.collectAsStateWithLifecycle()
   val audioTransferStates by viewModel.audioTransferStates.collectAsStateWithLifecycle()
+  val storageState by viewModel.storageState.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     viewModel.ensureAllDownloadableRecitersLoaded()
@@ -1968,6 +1982,19 @@ private fun ReaderSettingsHost(
     isBetaChannelEnabled = isBetaChannelEnabled,
     onUnlockBetaChannel = { viewModel.unlockBetaChannel() },
     onToggleBetaChannel = { enabled -> viewModel.setBetaChannelEnabled(enabled) },
+    storageState = storageState,
+    onRefreshStorageHealth = { viewModel.refreshStorageHealth() },
+    onSetGlobalStorageTarget = { target -> viewModel.setGlobalStorageTarget(target) },
+    onSetCategoryStorageTarget = { cat, target -> viewModel.setCategoryStorageTarget(cat, target) },
+    onSetAllowExternalForTextMushafs = { allow -> viewModel.setAllowExternalForTextMushafs(allow) },
+    onIsRiskySafUri = { uri -> viewModel.isRiskySafUri(uri) },
+    onRegisterSafTreeAndSelect = { uri, cat -> viewModel.registerSafTreeAndSelect(uri, cat) },
+    onRegisterSafTreeForMigration = { uri -> viewModel.registerSafTreeForTargetCallback(uri) },
+    onStartMigrateExistingContent = { dest -> viewModel.startMigrateExistingContent(dest) },
+    onCancelStorageMigration = { viewModel.cancelStorageMigration() },
+    onConfirmDeleteMigratedSources = { viewModel.confirmDeleteMigratedSources() },
+    onKeepMigratedSources = { viewModel.keepMigratedSources() },
+    onDismissStorageMigrationStatus = { viewModel.dismissStorageMigrationStatus() },
   )
 }
 
@@ -1984,6 +2011,7 @@ private fun ReaderReciterManagerHost(
   val transferStates by viewModel.audioTransferStates.collectAsStateWithLifecycle()
   val reciterSummaries by viewModel.audioReciterSummaries.collectAsStateWithLifecycle()
   val batchSummary by viewModel.audioBatchSummary.collectAsStateWithLifecycle()
+  val storageState by viewModel.storageState.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     viewModel.ensureAllDownloadableRecitersLoaded()
@@ -2023,6 +2051,19 @@ private fun ReaderReciterManagerHost(
     },
     onClose = onClose,
     initialReciterKey = initialReciterKey,
+    storageState = storageState,
+    onDownloadSurahToTarget = { reciter, surahId, target ->
+      viewModel.downloadSingleSurahForReciter(reciter, surahId, targetOverride = target)
+    },
+    onDownloadAllToTarget = { reciter, target ->
+      viewModel.downloadAllSurahsForReciter(reciter, targetOverride = target)
+    },
+    onSetRecitersStorageTarget = { target ->
+      viewModel.setCategoryStorageTarget(com.example.data.storage.StorageCategory.RECITERS, target)
+    },
+    onIsRiskySafUri = { uri -> viewModel.isRiskySafUri(uri) },
+    onRegisterSafUri = { uri -> viewModel.registerSafTreeForTargetCallback(uri) },
+    onRefreshStorageHealth = { viewModel.refreshStorageHealth() },
   )
 }
 
@@ -2043,6 +2084,7 @@ private fun ReaderMushafsManagerHost(
   val pdfTransferStates by viewModel.pdfTransferStates.collectAsStateWithLifecycle()
   val offlinePdfIds by viewModel.offlinePdfIds.collectAsStateWithLifecycle()
   val localOrCachedPdfIds by viewModel.localOrCachedPdfIds.collectAsStateWithLifecycle()
+  val storageState by viewModel.storageState.collectAsStateWithLifecycle()
 
   MushafsManagerScreen(
     downloadedTextMushafIds = downloadedTextIds,
@@ -2074,6 +2116,19 @@ private fun ReaderMushafsManagerHost(
     onDeletePdfMushaf = { entry -> viewModel.deletePdfMushafOffline(entry) },
     onForceUpdatePdfMushaf = { entry -> viewModel.forceUpdatePdfMushaf(entry) },
     onClose = onClose,
+    storageState = storageState,
+    onDownloadPdfMushafToTarget = { entry, target ->
+      viewModel.downloadPdfMushafOffline(entry, targetOverride = target)
+    },
+    onForceUpdatePdfMushafToTarget = { entry, target ->
+      viewModel.forceUpdatePdfMushaf(entry, targetOverride = target)
+    },
+    onSetPdfCategoryStorageTarget = { target ->
+      viewModel.setCategoryStorageTarget(com.example.data.storage.StorageCategory.PDF_MUSHAFS, target)
+    },
+    onIsRiskySafUri = { uri -> viewModel.isRiskySafUri(uri) },
+    onRegisterSafUri = { uri -> viewModel.registerSafTreeForTargetCallback(uri) },
+    onRefreshStorageHealth = { viewModel.refreshStorageHealth() },
   )
 }
 

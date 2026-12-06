@@ -1,5 +1,6 @@
 package com.example.data.pdf
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,6 +11,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import com.example.BuildConfig
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageUnavailableException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -83,7 +86,10 @@ data class InkCluster(
   val maxX: Int,
 )
 
-class PdfRendererBridge {
+class PdfRendererBridge(
+  private val context: Context? = null,
+  private val storageManager: StorageLocationManager? = null,
+) {
   companion object {
     private const val TAG = "PdfRendererBridge"
     const val CROPPED_PAGE_WIDTH_PT = 472f
@@ -779,26 +785,54 @@ class PdfRendererBridge {
   private var openPfd: ParcelFileDescriptor? = null
   private var openRenderer: PdfRenderer? = null
 
+  private fun sourceCacheIdentity(mushafId: String, source: PdfOpenSource): Triple<String, Long, Long> =
+    when (source) {
+      is PdfOpenSource.LocalFile -> Triple(source.file.absolutePath, source.file.length(), source.file.lastModified())
+      is PdfOpenSource.SafUri -> Triple("saf:$mushafId:${source.uri}", source.sizeBytes, 0L)
+    }
+
   private fun makeCacheKey(
+    mushafId: String,
+    source: PdfOpenSource,
+    pageNumber: Int,
+    onScreenWidthPx: Int,
+    isTwoPageMode: Boolean = false,
+    scaleMultiplier: Float = 1f,
+    applyVerticalTrim: Boolean = false,
+  ): PdfPageCacheKey {
+    val (path, len, mtime) = sourceCacheIdentity(mushafId, source)
+    return PdfPageCacheKey(
+      filePath = path,
+      fileLength = len,
+      lastModified = mtime,
+      pageIndex = pageNumber - 1,
+      widthPx = onScreenWidthPx,
+      isTwoPageMode = isTwoPageMode,
+      scaleMultiplierBits = scaleMultiplier.toRawBits(),
+      applyVerticalTrim = applyVerticalTrim,
+    )
+  }
+
+  fun getCached(
     pdfFile: File,
     pageNumber: Int,
     onScreenWidthPx: Int,
     isTwoPageMode: Boolean = false,
     scaleMultiplier: Float = 1f,
     applyVerticalTrim: Boolean = false,
-  ): PdfPageCacheKey = PdfPageCacheKey(
-    filePath = pdfFile.absolutePath,
-    fileLength = pdfFile.length(),
-    lastModified = pdfFile.lastModified(),
-    pageIndex = pageNumber - 1,
-    widthPx = onScreenWidthPx,
+  ): PdfRenderedPageBitmap? = getCached(
+    mushafId = "",
+    source = PdfOpenSource.LocalFile(pdfFile),
+    pageNumber = pageNumber,
+    onScreenWidthPx = onScreenWidthPx,
     isTwoPageMode = isTwoPageMode,
-    scaleMultiplierBits = scaleMultiplier.toRawBits(),
+    scaleMultiplier = scaleMultiplier,
     applyVerticalTrim = applyVerticalTrim,
   )
 
   fun getCached(
-    pdfFile: File,
+    mushafId: String,
+    source: PdfOpenSource,
     pageNumber: Int,
     onScreenWidthPx: Int,
     isTwoPageMode: Boolean = false,
@@ -808,7 +842,8 @@ class PdfRendererBridge {
     if (onScreenWidthPx <= 0 || pageNumber < 1) return null
     val hit = pageBitmapCache.get(
       makeCacheKey(
-        pdfFile = pdfFile,
+        mushafId = mushafId,
+        source = source,
         pageNumber = pageNumber,
         onScreenWidthPx = onScreenWidthPx,
         isTwoPageMode = isTwoPageMode,
@@ -832,27 +867,78 @@ class PdfRendererBridge {
     openFileLength = -1L
   }
 
-  private fun ensureOpenLocked(mushafId: String, file: File): PdfRenderer {
-    val path = file.absolutePath
-    val len = file.length()
+  private suspend fun ensureOpenLocked(mushafId: String, source: PdfOpenSource): PdfRenderer {
+    val (path, len, _) = sourceCacheIdentity(mushafId, source)
     val existing = openRenderer
     if (existing != null && openMushafId == mushafId && openFilePath == path && openFileLength == len) {
       return existing
     }
     closeCurrentLocked()
-    val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    val renderer = try {
-      PdfRenderer(pfd)
-    } catch (e: Exception) {
-      runCatching { pfd.close() }
-      throw IllegalStateException("تعذر فتح المصحف", e)
+
+    when (source) {
+      is PdfOpenSource.LocalFile -> {
+        val pfd = ParcelFileDescriptor.open(source.file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+          PdfRenderer(pfd)
+        } catch (e: Exception) {
+          runCatching { pfd.close() }
+          throw IllegalStateException("تعذر فتح المصحف", e)
+        }
+        openPfd = pfd
+        openRenderer = renderer
+        openMushafId = mushafId
+        openFilePath = path
+        openFileLength = len
+        return renderer
+      }
+
+      is PdfOpenSource.SafUri -> {
+        // 1) Prefer direct seekable PFD from SAF provider (zero internal copy).
+        val directResult = context?.contentResolver?.let { cr ->
+          runCatching {
+            val pfd = cr.openFileDescriptor(source.uri, "r")
+              ?: throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+            val renderer = try {
+              PdfRenderer(pfd)
+            } catch (e: Exception) {
+              runCatching { pfd.close() }
+              throw e
+            }
+            pfd to renderer
+          }.getOrNull()
+        }
+        if (directResult != null) {
+          openPfd = directResult.first
+          openRenderer = directResult.second
+          openMushafId = mushafId
+          openFilePath = path
+          openFileLength = len
+          return directResult.second
+        }
+
+        // 2) Fallback for non-seekable SAF document providers: bounded temp cache (<= 3 PDFs) in cacheDir.
+        val mgr = storageManager
+          ?: throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+        val cachedFile = mgr.materializeSafPdfToBoundedCache(mushafId, source.uri, source.sizeBytes)
+          .getOrElse { err ->
+            if (err is StorageUnavailableException) throw err
+            throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+          }
+        val pfd = ParcelFileDescriptor.open(cachedFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+          PdfRenderer(pfd)
+        } catch (e: Exception) {
+          runCatching { pfd.close() }
+          throw IllegalStateException("تعذر فتح المصحف", e)
+        }
+        openPfd = pfd
+        openRenderer = renderer
+        openMushafId = mushafId
+        openFilePath = path
+        openFileLength = len
+        return renderer
+      }
     }
-    openPfd = pfd
-    openRenderer = renderer
-    openMushafId = mushafId
-    openFilePath = path
-    openFileLength = len
-    return renderer
   }
 
   suspend fun renderPage(
@@ -866,9 +952,34 @@ class PdfRendererBridge {
     scaleMultiplier: Float = 1f,
     isVisiblePriority: Boolean = true,
     applyVerticalTrim: Boolean = false,
+  ): PdfRenderedPageBitmap = renderPage(
+    mushafId = mushafId,
+    source = PdfOpenSource.LocalFile(pdfFile),
+    pageNumber = pageNumber,
+    onScreenWidthPx = onScreenWidthPx,
+    cropLeftPt = cropLeftPt,
+    cropRightPt = cropRightPt,
+    isTwoPageMode = isTwoPageMode,
+    scaleMultiplier = scaleMultiplier,
+    isVisiblePriority = isVisiblePriority,
+    applyVerticalTrim = applyVerticalTrim,
+  )
+
+  suspend fun renderPage(
+    mushafId: String,
+    source: PdfOpenSource,
+    pageNumber: Int,
+    onScreenWidthPx: Int,
+    cropLeftPt: Float = 0f,
+    cropRightPt: Float = 0f,
+    isTwoPageMode: Boolean = false,
+    scaleMultiplier: Float = 1f,
+    isVisiblePriority: Boolean = true,
+    applyVerticalTrim: Boolean = false,
   ): PdfRenderedPageBitmap {
     val cacheKey = makeCacheKey(
-      pdfFile = pdfFile,
+      mushafId = mushafId,
+      source = source,
       pageNumber = pageNumber,
       onScreenWidthPx = onScreenWidthPx,
       isTwoPageMode = isTwoPageMode,
@@ -914,16 +1025,17 @@ class PdfRendererBridge {
             return@withLock it
           }
 
-          val renderer = ensureOpenLocked(mushafId, pdfFile)
+          val renderer = ensureOpenLocked(mushafId, source)
           val pageIndex = pageNumber - 1
           if (pageIndex !in 0 until renderer.pageCount) {
             throw IllegalStateException("الصفحة $pageNumber غير متوفرة في هذا المصحف")
           }
 
-          val segKey = "${pdfFile.absolutePath}|${pdfFile.length()}|$pageIndex"
+          val (idPath, idLen, _) = sourceCacheIdentity(mushafId, source)
+          val segKey = "$idPath|$idLen|$pageIndex"
 
           renderer.openPage(pageIndex).use { page ->
-            val logKey = "$mushafId|${pdfFile.absolutePath}|${pdfFile.length()}"
+            val logKey = "$mushafId|$idPath|$idLen"
             if (loggedFirstPages.add(logKey)) {
               Log.d(
                 TAG,
@@ -1149,14 +1261,18 @@ class PdfRendererBridge {
         if (openMushafId == mushafId) {
           closeCurrentLocked()
         }
+        val safPrefix = "saf:$mushafId:"
         val snapshot = pageBitmapCache.snapshot()
         for (key in snapshot.keys) {
-          if ((prevPath != null && key.filePath == prevPath) || key.filePath.contains("/$mushafId.pdf")) {
+          if ((prevPath != null && key.filePath == prevPath) ||
+            key.filePath.contains("/$mushafId.pdf") ||
+            key.filePath.startsWith(safPrefix)
+          ) {
             pageBitmapCache.remove(key)
           }
         }
-        segmentationCache.keys.removeIf { it.contains("/$mushafId.pdf") }
-        verticalTrimCache.keys.removeIf { it.contains("/$mushafId.pdf") }
+        segmentationCache.keys.removeIf { it.contains("/$mushafId.pdf") || it.startsWith(safPrefix) }
+        verticalTrimCache.keys.removeIf { it.contains("/$mushafId.pdf") || it.startsWith(safPrefix) }
       }
     }
   }

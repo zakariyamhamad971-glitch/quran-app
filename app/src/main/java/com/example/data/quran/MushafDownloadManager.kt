@@ -3,6 +3,10 @@ package com.example.data.quran
 import android.os.Build
 import androidx.compose.runtime.Immutable
 import com.example.data.integrity.VerifiedDiskCache
+import com.example.data.storage.InsufficientStorageSpaceException
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +48,7 @@ class MushafDownloadManager(
   private val quranRepository: QuranRepository,
   private val fontManager: PageFontManager,
   private val scope: CoroutineScope,
+  private val storageManager: StorageLocationManager? = null,
 ) {
   private val activeJobs = mutableMapOf<String, Job>()
   private val _states = MutableStateFlow<Map<String, MushafDownloadState>>(emptyMap())
@@ -120,6 +125,34 @@ class MushafDownloadManager(
         }
         onSuccess()
         return@launch
+      }
+
+      if (storageManager != null) {
+        // Condition 1: Madinah (QCF V2) and Tajweed (V4) text mushaf cache and fonts always stay
+        // in fast internal storage so reader & startup are never slowed or broken by removed SD/USB.
+        val approxMb = if (item.edition == MushafEdition.TAJWEED_V4) 85L else 70L
+        val estimatedBytes = ((approxMb * 1024L * 1024L) * pending.size / total.coerceAtLeast(1))
+          .coerceAtLeast(8L * 1024L * 1024L)
+        val spaceRes = storageManager.ensureFreeSpace(
+          target = StorageTarget.INTERNAL_DEFAULT,
+          category = StorageCategory.PDF_MUSHAFS,
+          requiredBytes = estimatedBytes,
+        )
+        if (spaceRes.isFailure) {
+          val err = spaceRes.exceptionOrNull()
+          updateState(id) {
+            it.copy(
+              isScanningCache = false,
+              isDownloading = false,
+              errorMessage = if (err is InsufficientStorageSpaceException) {
+                err.message ?: "لا توجد مساحة كافية في الذاكرة الداخلية."
+              } else {
+                formatFriendlyError(err ?: IOException())
+              },
+            )
+          }
+          return@launch
+        }
       }
 
       val completedCounter = AtomicInteger(initialCompleted)

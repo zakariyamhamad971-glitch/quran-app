@@ -22,8 +22,14 @@ import com.example.data.pdf.ColorsGuideParser
 import com.example.data.pdf.PdfMushafEntry
 import com.example.data.pdf.PdfMushafRepository
 import com.example.data.pdf.PdfMushafTransferState
+import com.example.data.pdf.PdfOpenSource
 import com.example.data.pdf.PdfRendererBridge
 import com.example.data.pdf.RiwayaColorGuideSection
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageUnavailableException
 import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.prefs.AyahBookmark
 import com.example.data.prefs.BackgroundTheme
@@ -224,12 +230,26 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private val audioRepository = AudioRepository(application, diskCache)
   private val audioDownloadManager = AudioDownloadManager.getInstance(application)
   private val audioCacheManager = audioDownloadManager.cacheManager
+  private val storageLocationManager = StorageLocationManager.getInstance(application)
+  val storageState: StateFlow<StorageSettingsUiState> = storageLocationManager.state
+
   private val preferences = ReaderPreferences(application)
   private val pageBitmapRenderer = MushafPageBitmapRenderer(application)
   private val globalFontSizer = GlobalMushafFontSizer(quranRepository, fontManager, pageBitmapRenderer)
-  private val pdfMushafRepository = PdfMushafRepository(application, viewModelScope)
-  private val pdfRendererBridge = PdfRendererBridge()
-  private val tafsirRegistryRepository = TafsirRegistryRepository(application, viewModelScope)
+  private val pdfMushafRepository = PdfMushafRepository(
+    context = application,
+    scope = viewModelScope,
+    storageManager = storageLocationManager,
+  )
+  private val pdfRendererBridge = PdfRendererBridge(
+    context = application,
+    storageManager = storageLocationManager,
+  )
+  private val tafsirRegistryRepository = TafsirRegistryRepository(
+    context = application,
+    scope = viewModelScope,
+    storageManager = storageLocationManager,
+  )
 
   val playbackController = PlaybackController(
     context = application,
@@ -255,6 +275,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     quranRepository = quranRepository,
     fontManager = fontManager,
     scope = viewModelScope,
+    storageManager = storageLocationManager,
   )
 
   val tafsirCatalogState: StateFlow<TafsirCatalogUiState> = tafsirRegistryRepository.catalogState
@@ -777,7 +798,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       playbackController.updateSurahNames(surahs.associate { it.id to it.nameArabic })
     }
     ensurePlaybackConnected()
-    viewModelScope.launch { audioCacheManager.refreshDownloadedKeys() }
+    viewModelScope.launch {
+      storageLocationManager.refreshHealthAndVolumes()
+      pdfMushafRepository.refreshOfflineDownloadedIds()
+      audioCacheManager.refreshDownloadedKeys()
+    }
 
     // Always re-fetch manifest.json and colors_guide.json when the app opens (with offline cache fallback)
     // so new mushafs/fields are never hidden behind a stale cached copy.
@@ -1030,16 +1055,17 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   suspend fun loadPdfThumbnail(entry: PdfMushafEntry): Bitmap? =
     pdfMushafRepository.loadThumbnail(entry)
 
-  fun downloadPdfMushafOffline(entry: PdfMushafEntry) {
-    pdfMushafRepository.startOfflineDownload(entry) {
+  fun downloadPdfMushafOffline(entry: PdfMushafEntry, targetOverride: StorageTarget? = null) {
+    pdfMushafRepository.startOfflineDownload(entry, targetOverride = targetOverride) {
       com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
     }
   }
 
-  fun forceUpdatePdfMushaf(entry: PdfMushafEntry) {
+  fun forceUpdatePdfMushaf(entry: PdfMushafEntry, targetOverride: StorageTarget? = null) {
     viewModelScope.launch {
       pdfMushafRepository.forceRedownloadOffline(
         entry = entry,
+        targetOverride = targetOverride,
         onBeforeDelete = {
           activePdfFileKeys.remove(entry.id)
           pdfRendererBridge.closeIfMatches(entry.id)
@@ -1124,9 +1150,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (isPdf && !mushafId.isNullOrBlank()) {
       val normTargetId = ColorsGuideParser.normalizeId(mushafId)
       val entry = manifest.firstOrNull { ColorsGuideParser.normalizeId(it.id) == normTargetId }
-      val localFile = entry?.let { pdfMushafRepository.getLocalOrCachedPdfFile(it.id) }
-        ?: pdfMushafRepository.getLocalOrCachedPdfFile(normTargetId)
-      if (localFile != null) {
+      val existingSource = entry?.let { pdfMushafRepository.findExistingOfflineSource(it.id) }
+        ?: pdfMushafRepository.findExistingOfflineSource(normTargetId)
+        ?: pdfMushafRepository.getLocalOrCachedPdfFile(normTargetId)?.let { PdfOpenSource.LocalFile(it) }
+      if (existingSource != null) {
         val resolvedId = entry?.id ?: normTargetId
         val wasPdf = _uiState.value.activeMushafIsPdf
         val prevPdfId = _uiState.value.activePdfMushafId
@@ -1970,21 +1997,26 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  private fun pdfSourceKey(entryId: String, source: PdfOpenSource): String = when (source) {
+    is PdfOpenSource.LocalFile -> "${source.file.absolutePath}|${source.file.length()}|${source.file.lastModified()}"
+    is PdfOpenSource.SafUri -> "saf:$entryId:${source.uri}|${source.sizeBytes}"
+  }
+
   private suspend fun renderPdfBitmapWithRecovery(
     entry: PdfMushafEntry,
-    initialFile: java.io.File,
+    initialSource: PdfOpenSource,
     page: Int,
     bodyW: Int,
     isTwoPageMode: Boolean,
     scaleMultiplier: Float,
     isVisiblePriority: Boolean,
     applyVerticalTrim: Boolean = false,
-  ): Pair<java.io.File, com.example.data.pdf.PdfRenderedPageBitmap> {
-    var activeFile = initialFile
+  ): Pair<PdfOpenSource, com.example.data.pdf.PdfRenderedPageBitmap> {
+    var activeSource = initialSource
     try {
       val bmp = pdfRendererBridge.renderPage(
         mushafId = entry.id,
-        pdfFile = activeFile,
+        source = activeSource,
         pageNumber = page,
         onScreenWidthPx = bodyW,
         cropLeftPt = entry.cropLeftPt,
@@ -1994,16 +2026,18 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         isVisiblePriority = isVisiblePriority,
         applyVerticalTrim = applyVerticalTrim,
       )
-      return activeFile to bmp
+      return activeSource to bmp
     } catch (e: CancellationException) {
       throw e
+    } catch (e: StorageUnavailableException) {
+      throw e
     } catch (_: Exception) {
-      // Automatic recovery step 1: close open renderer & retry once on the same local file
+      // Automatic recovery step 1: close open renderer & retry once on the same source
       pdfRendererBridge.closeIfMatches(entry.id)
       try {
         val retryBmp = pdfRendererBridge.renderPage(
           mushafId = entry.id,
-          pdfFile = activeFile,
+          source = activeSource,
           pageNumber = page,
           onScreenWidthPx = bodyW,
           cropLeftPt = entry.cropLeftPt,
@@ -2013,21 +2047,28 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           isVisiblePriority = isVisiblePriority,
           applyVerticalTrim = applyVerticalTrim,
         )
-        return activeFile to retryBmp
+        return activeSource to retryBmp
       } catch (e2: CancellationException) {
         throw e2
+      } catch (e2: StorageUnavailableException) {
+        throw e2
       } catch (_: Exception) {
+        // Never wipe external SAF files or re-download blindly when it's a SAF permission/connection issue
+        if (activeSource is PdfOpenSource.SafUri) {
+          throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+        }
         // Automatic recovery step 2: delete local file, re-download once, and re-open cleanly
-        activeFile = pdfMushafRepository.invalidateAndRedownloadForReader(
+        val redownloadedFile = pdfMushafRepository.invalidateAndRedownloadForReader(
           entry = entry,
           onBeforeDelete = {
             activePdfFileKeys.remove(entry.id)
             pdfRendererBridge.closeIfMatches(entry.id)
           },
         ).getOrThrow()
+        activeSource = PdfOpenSource.LocalFile(redownloadedFile)
         val redownloadedBmp = pdfRendererBridge.renderPage(
           mushafId = entry.id,
-          pdfFile = activeFile,
+          source = activeSource,
           pageNumber = page,
           onScreenWidthPx = bodyW,
           cropLeftPt = entry.cropLeftPt,
@@ -2037,7 +2078,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           isVisiblePriority = isVisiblePriority,
           applyVerticalTrim = applyVerticalTrim,
         )
-        return activeFile to redownloadedBmp
+        return activeSource to redownloadedBmp
       }
     }
   }
@@ -2102,23 +2143,28 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             return@launch
           }
 
-          val fileRes = pdfMushafRepository.ensurePdfReadyForReader(
+          val sourceRes = pdfMushafRepository.ensurePdfSourceReadyForReader(
             entry = entry,
             onBeforeDeleteStale = { staleId ->
               activePdfFileKeys.remove(staleId)
               pdfRendererBridge.closeIfMatches(staleId)
             },
           )
-          var pdfFile = fileRes.getOrElse {
+          var pdfSource = sourceRes.getOrElse { err ->
+            val msg = if (err is StorageUnavailableException || err.message?.contains("غير متاح") == true) {
+              err.message ?: "غير متاح – وصّل الذاكرة أو اختر المجلد من جديد"
+            } else {
+              err.message?.takeIf { it.isNotBlank() } ?: "تعذر فتح المصحف"
+            }
             _pagesState.update {
-              it + (page to PageLoadState.Error("تعذر فتح المصحف"))
+              it + (page to PageLoadState.Error(msg))
             }
             return@launch
           }
 
           if (activeRenderSpec != spec || !pageLruOrder.contains(page)) return@launch
 
-          var pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
+          var pdfFileKey = pdfSourceKey(entry.id, pdfSource)
           activePdfFileKeys[entry.id] = pdfFileKey
           val suppressMeta = entry.isExtendedQiraatMushaf
           val pageOffset = entry.effectivePageNumberOffset
@@ -2174,7 +2220,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           }
 
           val hasFullPdfCached = !forceReload && pdfRendererBridge.getCached(
-            pdfFile = pdfFile,
+            mushafId = entry.id,
+            source = pdfSource,
             pageNumber = page,
             onScreenWidthPx = targetPdfWidthPx,
             isTwoPageMode = fileSpec.isTwoPageMode,
@@ -2184,9 +2231,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
           // Progressive stage 1: fast 0.4x preview for visible pages so swipes never stall on spinners
           if (isVisiblePriority && !hasFullPdfCached) {
-            val (previewFile, previewPdf) = renderPdfBitmapWithRecovery(
+            val (previewSource, previewPdf) = renderPdfBitmapWithRecovery(
               entry = entry,
-              initialFile = pdfFile,
+              initialSource = pdfSource,
               page = page,
               bodyW = targetPdfWidthPx,
               isTwoPageMode = fileSpec.isTwoPageMode,
@@ -2194,12 +2241,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               isVisiblePriority = true,
               applyVerticalTrim = suppressMeta,
             )
-            if (previewFile.absolutePath != pdfFile.absolutePath ||
-              previewFile.length() != pdfFile.length() ||
-              previewFile.lastModified() != pdfFile.lastModified()
-            ) {
-              pdfFile = previewFile
-              pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
+            val previewKey = pdfSourceKey(entry.id, previewSource)
+            if (previewKey != pdfFileKey) {
+              pdfSource = previewSource
+              pdfFileKey = previewKey
               activePdfFileKeys[entry.id] = pdfFileKey
               fileSpec = fileSpec.copy(pdfFileKey = pdfFileKey)
             }
@@ -2230,9 +2275,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           }
 
           // Progressive stage 2 (or direct full stage for cache hits / background prefetch)
-          val (resolvedFile, fullPdf) = renderPdfBitmapWithRecovery(
+          val (resolvedSource, fullPdf) = renderPdfBitmapWithRecovery(
             entry = entry,
-            initialFile = pdfFile,
+            initialSource = pdfSource,
             page = page,
             bodyW = targetPdfWidthPx,
             isTwoPageMode = fileSpec.isTwoPageMode,
@@ -2240,12 +2285,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             isVisiblePriority = isVisiblePriority,
             applyVerticalTrim = suppressMeta,
           )
-          if (resolvedFile.absolutePath != pdfFile.absolutePath ||
-            resolvedFile.length() != pdfFile.length() ||
-            resolvedFile.lastModified() != pdfFile.lastModified()
-          ) {
-            pdfFile = resolvedFile
-            pdfFileKey = "${pdfFile.absolutePath}|${pdfFile.length()}|${pdfFile.lastModified()}"
+          val resolvedKey = pdfSourceKey(entry.id, resolvedSource)
+          if (resolvedKey != pdfFileKey) {
+            pdfSource = resolvedSource
+            pdfFileKey = resolvedKey
             activePdfFileKeys[entry.id] = pdfFileKey
             fileSpec = fileSpec.copy(pdfFileKey = pdfFileKey)
           }
@@ -2275,9 +2318,18 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           }
         } catch (e: CancellationException) {
           throw e
-        } catch (_: Exception) {
+        } catch (e: StorageUnavailableException) {
           _pagesState.update {
-            it + (page to PageLoadState.Error("تعذر فتح المصحف"))
+            it + (page to PageLoadState.Error(e.message ?: "غير متاح – وصّل الذاكرة أو اختر المجلد من جديد"))
+          }
+        } catch (e: Exception) {
+          val msg = if (e.message?.contains("غير متاح") == true) {
+            e.message!!
+          } else {
+            "تعذر فتح المصحف"
+          }
+          _pagesState.update {
+            it + (page to PageLoadState.Error(msg))
           }
         }
         return@launch
@@ -2569,8 +2621,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun startOrResumeTafsirDownload(edition: TafsirEditionInfo) {
-    tafsirRegistryRepository.startOrResumeDownload(edition) {
+  fun startOrResumeTafsirDownload(
+    edition: TafsirEditionInfo,
+    targetOverride: StorageTarget? = null,
+  ) {
+    tafsirRegistryRepository.startOrResumeDownload(edition, targetOverride = targetOverride) {
       preferences.setTafsirEditionChecked(edition.id, true)
       if (_verseInsightsState.value !is VerseInsightsUiState.Hidden) {
         openInsightsForSelectedAyahs()
@@ -2855,7 +2910,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun downloadSingleSurahForReciter(reciter: VerifiedReciter, surahId: Int) {
+  fun downloadSingleSurahForReciter(
+    reciter: VerifiedReciter,
+    surahId: Int,
+    targetOverride: StorageTarget? = null,
+  ) {
     val url = audioRepository.buildSurahMp3Url(reciter, surahId) ?: return
     val surahName = cachedSurahsById[surahId]?.nameArabic
       ?: _uiState.value.surahs.firstOrNull { it.id == surahId }?.nameArabic.orEmpty()
@@ -2864,6 +2923,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       surahId = surahId,
       surahName = surahName,
       url = url,
+      targetOverride = targetOverride,
     )
   }
 
@@ -2871,13 +2931,17 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     audioDownloadManager.cancelSurah(reciterKey, surahId)
   }
 
-  fun downloadAllSurahsForReciter(reciter: VerifiedReciter) {
+  fun downloadAllSurahsForReciter(
+    reciter: VerifiedReciter,
+    targetOverride: StorageTarget? = null,
+  ) {
     val surahNames = cachedSurahsById.mapValues { it.value.nameArabic }
       .ifEmpty { _uiState.value.surahs.associate { it.id to it.nameArabic } }
     audioDownloadManager.enqueueReciterBatch(
       reciter = reciter,
       surahNamesById = surahNames,
       urlBuilder = { r, sId -> audioRepository.buildSurahMp3Url(r, sId) },
+      targetOverride = targetOverride,
     )
   }
 
@@ -2935,6 +2999,74 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun dismissUpdateDialog() {
     appUpdateManager.dismiss()
+  }
+
+  fun refreshStorageHealth() {
+    viewModelScope.launch {
+      storageLocationManager.refreshHealthAndVolumes()
+      pdfMushafRepository.refreshOfflineDownloadedIds()
+      audioCacheManager.refreshDownloadedKeys(force = true)
+      tafsirRegistryRepository.refreshLocalDownloadsSnapshot()
+    }
+  }
+
+  fun setGlobalStorageTarget(target: StorageTarget) {
+    storageLocationManager.setGlobalTarget(target)
+    refreshStorageHealth()
+  }
+
+  fun setCategoryStorageTarget(category: StorageCategory, target: StorageTarget?) {
+    storageLocationManager.setCategoryTarget(category, target)
+    refreshStorageHealth()
+  }
+
+  fun setAllowExternalForTextMushafs(allow: Boolean) {
+    storageLocationManager.setAllowExternalForTextMushafs(allow)
+  }
+
+  fun isRiskySafUri(uri: android.net.Uri): Boolean =
+    storageLocationManager.isRiskyFolderUri(uri)
+
+  fun registerSafTreeAndSelect(uri: android.net.Uri, categoryOrNull: StorageCategory?) {
+    val target = storageLocationManager.takePersistableSafTreePermission(uri)
+    if (categoryOrNull == null) {
+      storageLocationManager.setGlobalTarget(target)
+    } else {
+      storageLocationManager.setCategoryTarget(categoryOrNull, target)
+    }
+    refreshStorageHealth()
+  }
+
+  fun registerSafTreeForTargetCallback(uri: android.net.Uri): StorageTarget {
+    val target = storageLocationManager.takePersistableSafTreePermission(uri)
+    refreshStorageHealth()
+    return target
+  }
+
+  fun startMigrateExistingContent(destinationTarget: StorageTarget) {
+    viewModelScope.launch {
+      storageLocationManager.startMigrateExistingContent(destinationTarget)
+      refreshStorageHealth()
+    }
+  }
+
+  fun cancelStorageMigration() {
+    storageLocationManager.cancelMigration()
+  }
+
+  fun confirmDeleteMigratedSources() {
+    viewModelScope.launch {
+      storageLocationManager.confirmDeleteMigratedSources()
+      refreshStorageHealth()
+    }
+  }
+
+  fun keepMigratedSources() {
+    storageLocationManager.keepMigratedSources()
+  }
+
+  fun dismissStorageMigrationStatus() {
+    storageLocationManager.dismissMigrationStatus()
   }
 
   override fun onCleared() {

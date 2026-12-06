@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +73,9 @@ import com.example.data.pdf.PdfMushafTransferState
 import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafItem
 import com.example.data.quran.MushafRegistry
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTarget
 import com.example.ui.theme.AmiriFontFamily
 import java.util.Locale
 
@@ -130,9 +133,29 @@ fun MushafsManagerScreen(
   onDeletePdfMushaf: (PdfMushafEntry) -> Unit,
   onForceUpdatePdfMushaf: (PdfMushafEntry) -> Unit = {},
   onClose: () -> Unit,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  onDownloadPdfMushafToTarget: ((PdfMushafEntry, StorageTarget?) -> Unit)? = null,
+  onForceUpdatePdfMushafToTarget: ((PdfMushafEntry, StorageTarget?) -> Unit)? = null,
+  onSetPdfCategoryStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
+  onRefreshStorageHealth: () -> Unit = {},
 ) {
   BackHandler(onBack = onClose)
+  LaunchedEffect(Unit) {
+    onRefreshStorageHealth()
+  }
   var deleteWarningMessage by remember { mutableStateOf<String?>(null) }
+  var selectedPdfTargetOverride by remember { mutableStateOf<StorageTarget?>(null) }
+  var showUnavailableReselectPicker by remember { mutableStateOf(false) }
+  val launchReselectSaf = rememberSafTreePickerLauncher(
+    isRiskyUri = onIsRiskySafUri,
+    onConfirmedUri = { uri ->
+      val target = onRegisterSafUri(uri)
+      selectedPdfTargetOverride = target
+      onSetPdfCategoryStorageTarget(target)
+    },
+  )
   val flatSections = remember(pdfMushafs) { partitionPdfMushafsFlat(pdfMushafs) }
   val normalizedActivePdfId = remember(activePdfMushafId) {
     ColorsGuideParser.normalizeId(activePdfMushafId)
@@ -294,14 +317,37 @@ fun MushafsManagerScreen(
 
           // Section 2: PDF Mushafs (19 Qira'at / Riwayat + expandable variants)
           item(key = "section_pdf_mushafs", contentType = "section_header") {
-            Column(modifier = Modifier.padding(top = 6.dp)) {
+            Column(
+              modifier = Modifier.padding(top = 6.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
               HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-              Spacer(Modifier.height(10.dp))
               Text(
                 text = "مصاحف القراءات والروايات",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
               )
+              DownloadTargetChooserRow(
+                category = StorageCategory.PDF_MUSHAFS,
+                storageState = storageState,
+                selectedTargetOverride = selectedPdfTargetOverride,
+                onSelectTargetOverride = { chosen ->
+                  selectedPdfTargetOverride = chosen
+                  if (chosen != null) {
+                    onSetPdfCategoryStorageTarget(chosen)
+                  }
+                },
+                onIsRiskySafUri = onIsRiskySafUri,
+                onRegisterSafUri = onRegisterSafUri,
+              )
+              val pdfUnavailable = !storageState.isCategoryAvailable(StorageCategory.PDF_MUSHAFS) ||
+                storageState.unavailableItemsByCategory[StorageCategory.PDF_MUSHAFS].orEmpty().isNotEmpty()
+              if (pdfUnavailable) {
+                UnavailableStorageNoticeBanner(
+                  onReselectFolder = { showUnavailableReselectPicker = true },
+                  onRetryDownload = onRefreshManifest,
+                )
+              }
             }
           }
 
@@ -371,10 +417,16 @@ fun MushafsManagerScreen(
                 preferTitleArPrimary = false,
                 onLoadThumbnail = onLoadThumbnail,
                 onSelect = { onSelectPdfMushaf(entry) },
-                onDownload = { onDownloadPdfMushaf(entry) },
+                onDownload = {
+                  onDownloadPdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                    ?: onDownloadPdfMushaf(entry)
+                },
                 onCancel = { onCancelPdfTransfer(entry.id) },
                 onDelete = { onDeletePdfMushaf(entry) },
-                onForceUpdate = { onForceUpdatePdfMushaf(entry) },
+                onForceUpdate = {
+                  onForceUpdatePdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                    ?: onForceUpdatePdfMushaf(entry)
+                },
               )
             }
 
@@ -406,10 +458,16 @@ fun MushafsManagerScreen(
                   preferTitleArPrimary = true,
                   onLoadThumbnail = onLoadThumbnail,
                   onSelect = { onSelectPdfMushaf(entry) },
-                  onDownload = { onDownloadPdfMushaf(entry) },
+                  onDownload = {
+                    onDownloadPdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                      ?: onDownloadPdfMushaf(entry)
+                  },
                   onCancel = { onCancelPdfTransfer(entry.id) },
                   onDelete = { onDeletePdfMushaf(entry) },
-                  onForceUpdate = { onForceUpdatePdfMushaf(entry) },
+                  onForceUpdate = {
+                    onForceUpdatePdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                      ?: onForceUpdatePdfMushaf(entry)
+                  },
                 )
               }
             }
@@ -442,10 +500,16 @@ fun MushafsManagerScreen(
                   preferTitleArPrimary = true,
                   onLoadThumbnail = onLoadThumbnail,
                   onSelect = { onSelectPdfMushaf(entry) },
-                  onDownload = { onDownloadPdfMushaf(entry) },
+                  onDownload = {
+                    onDownloadPdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                      ?: onDownloadPdfMushaf(entry)
+                  },
                   onCancel = { onCancelPdfTransfer(entry.id) },
                   onDelete = { onDeletePdfMushaf(entry) },
-                  onForceUpdate = { onForceUpdatePdfMushaf(entry) },
+                  onForceUpdate = {
+                    onForceUpdatePdfMushafToTarget?.invoke(entry, selectedPdfTargetOverride)
+                      ?: onForceUpdatePdfMushaf(entry)
+                  },
                 )
               }
             }
@@ -457,6 +521,34 @@ fun MushafsManagerScreen(
         }
       }
     }
+  }
+
+  if (showUnavailableReselectPicker) {
+    val current = selectedPdfTargetOverride ?: storageState.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+    StorageTargetPickerDialog(
+      title = "أعد اختيار مكان التحميل (المصاحف)",
+      currentTarget = current,
+      globalTarget = storageState.globalTarget,
+      allowUseGlobalOption = true,
+      isUsingGlobal = selectedPdfTargetOverride == null && storageState.categoryOverrides[StorageCategory.PDF_MUSHAFS] == null,
+      sdVolumes = storageState.sdVolumes,
+      internalFreeBytes = storageState.globalHealth.takeIf { it.target.kind == com.example.data.storage.StorageTargetKind.INTERNAL }?.freeBytes ?: -1L,
+      onSelectInternal = {
+        selectedPdfTargetOverride = StorageTarget.INTERNAL_DEFAULT
+        onSetPdfCategoryStorageTarget(StorageTarget.INTERNAL_DEFAULT)
+      },
+      onSelectUseGlobal = {
+        selectedPdfTargetOverride = null
+        onSetPdfCategoryStorageTarget(null)
+      },
+      onSelectSdVolume = { vol ->
+        val t = vol.toTarget()
+        selectedPdfTargetOverride = t
+        onSetPdfCategoryStorageTarget(t)
+      },
+      onLaunchSafPicker = launchReselectSaf,
+      onDismiss = { showUnavailableReselectPicker = false },
+    )
   }
 }
 

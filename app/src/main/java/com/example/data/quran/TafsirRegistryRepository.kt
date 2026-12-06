@@ -1,8 +1,14 @@
 package com.example.data.quran
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.core.text.HtmlCompat
+import com.example.data.storage.ResolvedStorageFile
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageTargetKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +122,7 @@ data class TafsirCatalogUiState(
 class TafsirRegistryRepository(
   private val context: Context,
   private val scope: CoroutineScope,
+  private val storageManager: StorageLocationManager? = StorageLocationManager.getInstance(context),
 ) {
   companion object {
     private const val REGISTRY_ASSET = "tafsir_registry.json"
@@ -799,57 +806,82 @@ class TafsirRegistryRepository(
     return File(baseDir, safeSlug)
   }
 
-  private fun scanDownloadedEditionsOnDisk(): List<DownloadedTafsirEdition> {
-    if (!baseDir.exists()) return emptyList()
-    val dirs = baseDir.listFiles { f -> f.isDirectory } ?: return emptyList()
-    val results = ArrayList<DownloadedTafsirEdition>(dirs.size)
-    for (dir in dirs) {
-      val metaFile = File(dir, META_FILE)
-      if (!metaFile.exists()) continue
-      val meta = runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull() ?: continue
-      val slug = meta.optString("slug").takeIf { it.isNotBlank() } ?: continue
-      val editionId = meta.optString("editionId").ifBlank { slug }
-      var surahCount = 0
-      var totalBytes = 0L
-      val files = dir.listFiles() ?: emptyArray()
-      for (f in files) {
-        if (f.isFile && f.name.startsWith("surah_") && f.name.endsWith(".json") && f.length() > 0L) {
-          surahCount++
-          totalBytes += f.length()
+  private suspend fun scanDownloadedEditionsOnDisk(): List<DownloadedTafsirEdition> {
+    val bestBySlug = linkedMapOf<String, DownloadedTafsirEdition>()
+
+    fun consider(candidate: DownloadedTafsirEdition) {
+      val prev = bestBySlug[candidate.slug]
+      if (prev == null ||
+        candidate.completedSurahs > prev.completedSurahs ||
+        (candidate.completedSurahs == prev.completedSurahs && candidate.downloadedBytes > prev.downloadedBytes)
+      ) {
+        bestBySlug[candidate.slug] = candidate
+      }
+    }
+
+    fun scanLocalRoot(rootDir: File) {
+      if (!rootDir.exists()) return
+      val dirs = rootDir.listFiles { f -> f.isDirectory } ?: return
+      for (dir in dirs) {
+        val metaFile = File(dir, META_FILE)
+        if (!metaFile.exists()) continue
+        val meta = runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull() ?: continue
+        var surahCount = 0
+        var totalBytes = 0L
+        val files = dir.listFiles() ?: emptyArray()
+        for (f in files) {
+          if (f.isFile && f.name.startsWith("surah_") && f.name.endsWith(".json") && f.length() > 0L) {
+            surahCount++
+            totalBytes += f.length()
+          }
+        }
+        if (surahCount == 0) continue
+        parseMetaToDownloadedEdition(meta, surahCount, totalBytes)?.let(::consider)
+      }
+    }
+
+    // 1) Internal + mounted SD volumes
+    scanLocalRoot(baseDir)
+    storageManager?.detectRemovableSdVolumes()?.forEach { vol ->
+      scanLocalRoot(File(vol.rootDirPath, ROOT_DIR))
+    }
+
+    // 2) Active / tracked SAF trees
+    val mgr = storageManager
+    if (mgr != null) {
+      val st = mgr.state.value
+      val safTargets = buildList {
+        val eff = st.effectiveTarget(StorageCategory.TAFSIR)
+        if (eff.kind == StorageTargetKind.SAF_TREE) add(eff)
+        if (st.globalTarget.kind == StorageTargetKind.SAF_TREE) add(st.globalTarget)
+        st.itemLocations.values
+          .filter { it.category == StorageCategory.TAFSIR && it.target.kind == StorageTargetKind.SAF_TREE }
+          .forEach { add(it.target) }
+      }.distinctBy { it.storageId }
+
+      for (target in safTargets) {
+        val treeUri = runCatching { Uri.parse(target.pathOrUri) }.getOrNull() ?: continue
+        val folders = runCatching { mgr.scanSafTafsirFolders(target) }.getOrDefault(emptyList())
+        for ((folderName, folderUri) in folders) {
+          val children = mgr.listSafChildrenPublic(treeUri, folderUri)
+          val metaEntry = children.firstOrNull { !it.isDirectory && it.name == META_FILE } ?: continue
+          val metaRaw = mgr.readSafTextUtf8(metaEntry.uri) ?: continue
+          val meta = runCatching { JSONObject(metaRaw) }.getOrNull() ?: continue
+          var surahCount = 0
+          var totalBytes = 0L
+          for (child in children) {
+            if (!child.isDirectory && child.name.startsWith("surah_") && child.name.endsWith(".json") && child.sizeBytes > 0L) {
+              surahCount++
+              totalBytes += child.sizeBytes
+            }
+          }
+          if (surahCount == 0) continue
+          parseMetaToDownloadedEdition(meta, surahCount, totalBytes)?.let(::consider)
         }
       }
-      if (surahCount == 0) continue
-      val rawLangKey = meta.optString("languageKey", "arabic").lowercase(Locale.ROOT)
-      val rawName = meta.optString("nameAr", slug)
-      val rawAuthor = meta.optString("authorName", "")
-      val rawSource = meta.optString("sourceName", "")
-      val storedType = InsightSourceType.fromKey(meta.optString("type", "tafsir"))
-      val resolvedType = if (isIrabEdition(slug, rawName)) InsightSourceType.IRAB else storedType
-      val resolvedNameAr = getArabicEditionName(slug, rawName, rawLangKey, rawAuthor, resolvedType)
-      val resolvedAuthorAr = localizeAuthorAr(rawAuthor)
-      val resolvedSourceAr = localizeSourceLabelAr(rawSource)
-      results.add(
-        DownloadedTafsirEdition(
-          editionId = editionId,
-          providerId = meta.optString("providerId", "spa5k_tafsir_api"),
-          slug = slug,
-          nameAr = resolvedNameAr,
-          authorName = resolvedAuthorAr,
-          languageKey = rawLangKey,
-          languageLabelAr = languageLabelAr(rawLangKey),
-          type = resolvedType,
-          version = meta.optString("version", "1.0.0"),
-          license = meta.optString("license", ""),
-          attribution = meta.optString("attribution", ""),
-          sourceName = resolvedSourceAr,
-          completedSurahs = surahCount.coerceIn(0, TOTAL_SURAHS),
-          totalSurahs = TOTAL_SURAHS,
-          downloadedBytes = totalBytes,
-          isComplete = surahCount >= TOTAL_SURAHS,
-        ),
-      )
     }
-    return results.sortedWith(
+
+    return bestBySlug.values.sortedWith(
       compareBy<DownloadedTafsirEdition>(
         { !it.isComplete },
         { if (it.languageKey == "arabic") 0 else 1 },
@@ -858,27 +890,146 @@ class TafsirRegistryRepository(
     )
   }
 
+  private fun parseMetaToDownloadedEdition(
+    meta: JSONObject,
+    surahCount: Int,
+    totalBytes: Long,
+  ): DownloadedTafsirEdition? {
+    val slug = meta.optString("slug").takeIf { it.isNotBlank() } ?: return null
+    val editionId = meta.optString("editionId").ifBlank { slug }
+    val rawLangKey = meta.optString("languageKey", "arabic").lowercase(Locale.ROOT)
+    val rawName = meta.optString("nameAr", slug)
+    val rawAuthor = meta.optString("authorName", "")
+    val rawSource = meta.optString("sourceName", "")
+    val storedType = InsightSourceType.fromKey(meta.optString("type", "tafsir"))
+    val resolvedType = if (isIrabEdition(slug, rawName)) InsightSourceType.IRAB else storedType
+    val resolvedNameAr = getArabicEditionName(slug, rawName, rawLangKey, rawAuthor, resolvedType)
+    val resolvedAuthorAr = localizeAuthorAr(rawAuthor)
+    val resolvedSourceAr = localizeSourceLabelAr(rawSource)
+    return DownloadedTafsirEdition(
+      editionId = editionId,
+      providerId = meta.optString("providerId", "spa5k_tafsir_api"),
+      slug = slug,
+      nameAr = resolvedNameAr,
+      authorName = resolvedAuthorAr,
+      languageKey = rawLangKey,
+      languageLabelAr = languageLabelAr(rawLangKey),
+      type = resolvedType,
+      version = meta.optString("version", "1.0.0"),
+      license = meta.optString("license", ""),
+      attribution = meta.optString("attribution", ""),
+      sourceName = resolvedSourceAr,
+      completedSurahs = surahCount.coerceIn(0, TOTAL_SURAHS),
+      totalSurahs = TOTAL_SURAHS,
+      downloadedBytes = totalBytes,
+      isComplete = surahCount >= TOTAL_SURAHS,
+    )
+  }
+
   fun startOrResumeDownload(
     edition: TafsirEditionInfo,
     forceUpdateAllSurahs: Boolean = false,
+    targetOverride: StorageTarget? = null,
     onCompleted: (suspend () -> Unit)? = null,
   ) {
     val existing = activeJobs[edition.id]
     if (existing?.isActive == true) return
 
     val job = scope.launch(Dispatchers.IO) {
-      val dir = editionDir(edition.slug)
-      if (!dir.exists()) dir.mkdirs()
-      writeEditionMeta(dir, edition)
+      val chosenTarget = targetOverride
+        ?: storageManager?.state?.value?.effectiveTarget(StorageCategory.TAFSIR)
+        ?: StorageTarget.INTERNAL_DEFAULT
+
+      if (storageManager != null) {
+        val spaceCheck = storageManager.ensureFreeSpace(chosenTarget, StorageCategory.TAFSIR, 6L * 1024L * 1024L)
+        if (spaceCheck.isFailure) {
+          _downloadStates.update { map ->
+            map + (
+              edition.id to TafsirDownloadState(
+                editionId = edition.id,
+                isDownloading = false,
+                isUpdating = false,
+                completedSurahs = 0,
+                totalSurahs = TOTAL_SURAHS,
+                downloadedBytes = 0L,
+                errorMessage = spaceCheck.exceptionOrNull()?.message ?: "الموقع غير متاح أو المساحة غير كافية",
+              )
+            )
+          }
+          activeJobs.remove(edition.id)
+          return@launch
+        }
+      }
+
+      val safeSlug = edition.slug.replace(NON_FILE_CHARS, "_")
+      val localDir: File? = when (chosenTarget.kind) {
+        StorageTargetKind.INTERNAL -> File(baseDir, safeSlug).apply { mkdirs() }
+        StorageTargetKind.SD_APP -> {
+          val sdRoot = storageManager?.localCategoryDirOrNull(chosenTarget, StorageCategory.TAFSIR)
+          if (sdRoot == null) {
+            _downloadStates.update { map ->
+              map + (
+                edition.id to TafsirDownloadState(
+                  editionId = edition.id,
+                  isDownloading = false,
+                  errorMessage = "غير متاح – وصّل الذاكرة أو اختر المجلد من جديد",
+                )
+              )
+            }
+            activeJobs.remove(edition.id)
+            return@launch
+          }
+          File(sdRoot, safeSlug).apply { mkdirs() }
+        }
+        StorageTargetKind.SAF_TREE -> null
+      }
+
+      val metaJson = buildEditionMetaJson(edition)
+      if (localDir != null) {
+        writeEditionMeta(localDir, edition)
+        storageManager?.recordItemLocation(
+          category = StorageCategory.TAFSIR,
+          itemId = "${safeSlug}_meta",
+          target = chosenTarget,
+          relativePath = "$safeSlug/$META_FILE",
+          safDocumentUri = null,
+        )
+      } else if (storageManager != null) {
+        storageManager.writeBytesToTarget(
+          bytes = metaJson.toString().toByteArray(Charsets.UTF_8),
+          category = StorageCategory.TAFSIR,
+          itemId = "${safeSlug}_meta",
+          relativePath = "$safeSlug/$META_FILE",
+          target = chosenTarget,
+          mimeType = "application/json",
+        )
+      }
 
       val alreadyDone = HashSet<Int>()
       var currentBytes = 0L
       if (!forceUpdateAllSurahs) {
-        for (surah in 1..TOTAL_SURAHS) {
-          val f = File(dir, "surah_$surah.json")
-          if (f.exists() && f.length() > 2L) {
-            alreadyDone.add(surah)
-            currentBytes += f.length()
+        if (localDir != null) {
+          for (surah in 1..TOTAL_SURAHS) {
+            val f = File(localDir, "surah_$surah.json")
+            if (f.exists() && f.length() > 2L) {
+              alreadyDone.add(surah)
+              currentBytes += f.length()
+            }
+          }
+        } else if (storageManager != null) {
+          val treeUri = runCatching { Uri.parse(chosenTarget.pathOrUri) }.getOrNull()
+          val safFolders = runCatching { storageManager.scanSafTafsirFolders(chosenTarget) }.getOrDefault(emptyList())
+          val folderUri = safFolders.firstOrNull { it.first == safeSlug }?.second
+          if (treeUri != null && folderUri != null) {
+            for (child in storageManager.listSafChildrenPublic(treeUri, folderUri)) {
+              if (!child.isDirectory && child.name.startsWith("surah_") && child.name.endsWith(".json") && child.sizeBytes > 2L) {
+                val surah = child.name.removePrefix("surah_").removeSuffix(".json").toIntOrNull()
+                if (surah != null && surah in 1..TOTAL_SURAHS) {
+                  alreadyDone.add(surah)
+                  currentBytes += child.sizeBytes
+                }
+              }
+            }
           }
         }
       }
@@ -917,18 +1068,36 @@ class TafsirRegistryRepository(
                   val payloadBytes = executeGetBytes(url)
                   // Validate format before committing
                   parseSurahTafsirPayload(payloadBytes.decodeToString())
-                  val targetFile = File(dir, "surah_$surahNum.json")
-                  val tmpFile = File(dir, "surah_$surahNum.json.tmp")
-                  tmpFile.writeBytes(payloadBytes)
-                  if (!tmpFile.renameTo(targetFile)) {
-                    payloadBytes.inputStream().use { inp ->
-                      targetFile.outputStream().use { out -> inp.copyTo(out) }
+                  if (localDir != null) {
+                    val targetFile = File(localDir, "surah_$surahNum.json")
+                    val tmpFile = File(localDir, "surah_$surahNum.json.tmp")
+                    tmpFile.writeBytes(payloadBytes)
+                    if (!tmpFile.renameTo(targetFile)) {
+                      payloadBytes.inputStream().use { inp ->
+                        targetFile.outputStream().use { out -> inp.copyTo(out) }
+                      }
+                      tmpFile.delete()
                     }
-                    tmpFile.delete()
+                    storageManager?.recordItemLocation(
+                      category = StorageCategory.TAFSIR,
+                      itemId = "${safeSlug}_surah_$surahNum",
+                      target = chosenTarget,
+                      relativePath = "$safeSlug/surah_$surahNum.json",
+                      safDocumentUri = null,
+                    )
+                  } else if (storageManager != null) {
+                    storageManager.writeBytesToTarget(
+                      bytes = payloadBytes,
+                      category = StorageCategory.TAFSIR,
+                      itemId = "${safeSlug}_surah_$surahNum",
+                      relativePath = "$safeSlug/surah_$surahNum.json",
+                      target = chosenTarget,
+                      mimeType = "application/json",
+                    ).getOrThrow()
                   }
                   stateMutex.withLock {
                     completedCount++
-                    runningBytes += targetFile.length()
+                    runningBytes += payloadBytes.size.toLong()
                     _downloadStates.update { map ->
                       map + (
                         edition.id to TafsirDownloadState(
@@ -1032,29 +1201,45 @@ class TafsirRegistryRepository(
   suspend fun deleteDownloadedEdition(editionId: String) {
     cancelDownload(editionId)
     withContext(Dispatchers.IO) {
+      val safeSlug = editionId.replace(NON_FILE_CHARS, "_")
       val dir = editionDir(editionId)
       if (dir.exists()) {
         dir.deleteRecursively()
+      }
+      if (storageManager != null) {
+        storageManager.deleteItemEverywhere(
+          category = StorageCategory.TAFSIR,
+          itemId = safeSlug,
+          relativePathOrDir = safeSlug,
+          isDirectory = true,
+        )
+        val prefix = "tafsir:${safeSlug}_"
+        val trackedIds = storageManager.state.value.itemLocations.keys
+          .filter { it.startsWith(prefix) }
+          .map { it.removePrefix("tafsir:") }
+        trackedIds.forEach { storageManager.removeItemLocation(StorageCategory.TAFSIR, it) }
       }
       refreshLocalDownloadsSnapshot()
     }
   }
 
+  private fun buildEditionMetaJson(edition: TafsirEditionInfo): JSONObject = JSONObject().apply {
+    put("editionId", edition.id)
+    put("providerId", edition.providerId)
+    put("slug", edition.slug)
+    put("nameAr", edition.nameAr)
+    put("authorName", edition.authorName)
+    put("languageKey", edition.languageKey)
+    put("languageLabelAr", edition.languageLabelAr)
+    put("type", edition.type.key)
+    put("version", edition.version)
+    put("license", edition.license)
+    put("attribution", edition.attribution)
+    put("sourceName", edition.sourceName)
+  }
+
   private fun writeEditionMeta(dir: File, edition: TafsirEditionInfo) {
-    val obj = JSONObject().apply {
-      put("editionId", edition.id)
-      put("providerId", edition.providerId)
-      put("slug", edition.slug)
-      put("nameAr", edition.nameAr)
-      put("authorName", edition.authorName)
-      put("languageKey", edition.languageKey)
-      put("languageLabelAr", edition.languageLabelAr)
-      put("type", edition.type.key)
-      put("version", edition.version)
-      put("license", edition.license)
-      put("attribution", edition.attribution)
-      put("sourceName", edition.sourceName)
-    }
+    val obj = buildEditionMetaJson(edition)
     val tmp = File(dir, "$META_FILE.tmp")
     tmp.writeText(obj.toString(), Charsets.UTF_8)
     tmp.renameTo(File(dir, META_FILE))
@@ -1065,10 +1250,29 @@ class TafsirRegistryRepository(
     surahId: Int,
     ayahNumber: Int,
   ): String? = withContext(Dispatchers.IO) {
-    val file = File(editionDir(slug), "surah_$surahId.json")
-    if (!file.exists() || file.length() == 0L) return@withContext null
+    val safeSlug = slug.replace(NON_FILE_CHARS, "_")
+    val localFile = File(editionDir(slug), "surah_$surahId.json")
+    val rawText: String? = when {
+      localFile.exists() && localFile.length() > 0L -> runCatching { localFile.readText(Charsets.UTF_8) }.getOrNull()
+      storageManager != null -> {
+        val resolved = storageManager.findExistingItem(
+          category = StorageCategory.TAFSIR,
+          itemId = "${safeSlug}_surah_$surahId",
+          relativePath = "$safeSlug/surah_$surahId.json",
+          validator = { it.exists() && it.length() > 2L },
+          safValidator = { _, size -> size > 2L },
+        )
+        when (resolved) {
+          is ResolvedStorageFile.LocalFile -> runCatching { resolved.file.readText(Charsets.UTF_8) }.getOrNull()
+          is ResolvedStorageFile.SafUri -> storageManager.readSafTextUtf8(resolved.uri)
+          null -> null
+        }
+      }
+      else -> null
+    }
+    if (rawText.isNullOrBlank()) return@withContext null
     runCatching {
-      val map = parseSurahTafsirPayload(file.readText(Charsets.UTF_8))
+      val map = parseSurahTafsirPayload(rawText)
       cleanHtml(map[ayahNumber].orEmpty()).ifBlank { null }
     }.getOrNull()
   }

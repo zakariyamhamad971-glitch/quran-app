@@ -3,7 +3,15 @@ package com.example.data.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import com.example.data.quran.QuranApiClient
+import com.example.data.storage.InsufficientStorageSpaceException
+import com.example.data.storage.ResolvedStorageFile
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageTargetKind
+import com.example.data.storage.StorageUnavailableException
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +38,28 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLException
+
+sealed interface PdfOpenSource {
+  val cacheKeyPrefix: String
+  val fileLength: Long
+  val lastModified: Long
+
+  data class LocalFile(val file: File) : PdfOpenSource {
+    override val cacheKeyPrefix: String get() = file.absolutePath
+    override val fileLength: Long get() = file.length()
+    override val lastModified: Long get() = file.lastModified()
+  }
+
+  data class SafUri(
+    val mushafId: String,
+    val uri: Uri,
+    val sizeBytes: Long,
+  ) : PdfOpenSource {
+    override val cacheKeyPrefix: String get() = "saf:$uri"
+    override val fileLength: Long get() = sizeBytes
+    override val lastModified: Long get() = 0L
+  }
+}
 
 object PdfManifestParser {
   private fun JsonReader.nextStringOrNull(): String? {
@@ -418,16 +448,19 @@ class PdfMushafRepository private constructor(
   cacheDir: File,
   private val scope: CoroutineScope,
   private val httpClient: OkHttpClient,
+  private val storageManager: StorageLocationManager? = null,
 ) {
   constructor(
     context: Context,
     scope: CoroutineScope,
     httpClient: OkHttpClient = QuranApiClient.okHttpClient,
+    storageManager: StorageLocationManager? = StorageLocationManager.getInstance(context),
   ) : this(
     filesDir = context.filesDir,
     cacheDir = context.cacheDir,
     scope = scope,
     httpClient = httpClient,
+    storageManager = storageManager,
   )
 
   @androidx.annotation.VisibleForTesting
@@ -442,6 +475,7 @@ class PdfMushafRepository private constructor(
     cacheDir = cacheDir,
     scope = scope,
     httpClient = httpClient,
+    storageManager = null,
   )
 
   private val persistentDir = File(filesDir, "pdf_mushafs").apply { mkdirs() }
@@ -454,6 +488,8 @@ class PdfMushafRepository private constructor(
   private val mushafMutexes = ConcurrentHashMap<String, Mutex>()
   private val remoteContentLengthCache = ConcurrentHashMap<String, Long>()
   private val thumbMemoryCache = ConcurrentHashMap<String, Bitmap>()
+  @Volatile
+  private var lastSafScannedIds: Set<String> = emptySet()
 
   private fun mutexFor(mushafId: String): Mutex =
     mushafMutexes.getOrPut(mushafId) { Mutex() }
@@ -472,14 +508,34 @@ class PdfMushafRepository private constructor(
   private fun thumbFile(id: String): File = File(thumbCacheDir, "$id.img")
 
   private fun scanOfflineDownloadedIds(): Set<String> {
-    val files = persistentDir.listFiles() ?: return emptySet()
-    return files.mapNotNull { f ->
-      if (f.isFile && f.name.endsWith(".pdf") && PdfManifestParser.hasPdfMagicHeader(f)) {
-        f.name.removeSuffix(".pdf")
-      } else {
-        null
+    val out = HashSet<String>()
+    val dirs = ArrayList<File>()
+    dirs.add(persistentDir)
+    storageManager?.detectRemovableSdVolumes()?.forEach { vol ->
+      dirs.add(File(File(vol.rootDirPath), StorageCategory.PDF_MUSHAFS.subDirName))
+    }
+    for (dir in dirs) {
+      dir.listFiles()?.forEach { f ->
+        if (f.isFile && f.name.endsWith(".pdf") && PdfManifestParser.hasPdfMagicHeader(f)) {
+          out += f.name.removeSuffix(".pdf")
+        }
       }
-    }.toHashSet()
+    }
+    // Include tracked non-internal offline PDFs unless their storage is currently unreachable
+    val storageSnapshot = storageManager?.state?.value
+    if (storageSnapshot != null) {
+      val unavailableItems = storageSnapshot.unavailableItemsByCategory[StorageCategory.PDF_MUSHAFS].orEmpty()
+      for ((key, loc) in storageSnapshot.itemLocations) {
+        if (loc.category == StorageCategory.PDF_MUSHAFS &&
+          loc.target.kind == StorageTargetKind.SAF_TREE &&
+          !unavailableItems.contains(key)
+        ) {
+          out += key.removePrefix("${StorageCategory.PDF_MUSHAFS.key}:")
+        }
+      }
+    }
+    out.addAll(lastSafScannedIds)
+    return out
   }
 
   private fun scanLocalOrCachedIds(): Set<String> {
@@ -499,10 +555,23 @@ class PdfMushafRepository private constructor(
 
   fun refreshOfflineDownloadedIds() {
     refreshFileStateFlows()
+    val mgr = storageManager ?: return
+    scope.launch(Dispatchers.IO) {
+      val safTarget = mgr.state.value.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+      if (safTarget.kind == StorageTargetKind.SAF_TREE) {
+        lastSafScannedIds = mgr.scanSafOfflinePdfIds(safTarget)
+        refreshFileStateFlows()
+      } else if (lastSafScannedIds.isNotEmpty()) {
+        lastSafScannedIds = emptySet()
+        refreshFileStateFlows()
+      }
+    }
   }
 
-  fun isOfflineDownloaded(mushafId: String): Boolean =
-    !isLocalFileInvalid(offlinePdfFile(mushafId))
+  fun isOfflineDownloaded(mushafId: String): Boolean {
+    if (!isLocalFileInvalid(offlinePdfFile(mushafId))) return true
+    return _offlineDownloadedIds.value.contains(mushafId)
+  }
 
   fun isLocalFileInvalid(file: File): Boolean =
     !file.exists() || file.length() <= 0L || !PdfManifestParser.hasPdfMagicHeader(file)
@@ -576,13 +645,41 @@ class PdfMushafRepository private constructor(
   fun getLocalOrCachedPdfFile(mushafId: String): File? {
     val offline = offlinePdfFile(mushafId)
     if (!isLocalFileInvalid(offline)) return offline
+    storageManager?.detectRemovableSdVolumes()?.forEach { vol ->
+      val sdFile = File(File(File(vol.rootDirPath), StorageCategory.PDF_MUSHAFS.subDirName), "$mushafId.pdf")
+      if (!isLocalFileInvalid(sdFile)) return sdFile
+    }
     val cached = cachePdfFile(mushafId)
     if (!isLocalFileInvalid(cached)) return cached
     return null
   }
 
+  suspend fun findExistingOfflineSource(mushafId: String): PdfOpenSource? {
+    val mgr = storageManager
+    if (mgr != null) {
+      val resolved = mgr.findExistingItem(
+        category = StorageCategory.PDF_MUSHAFS,
+        itemId = mushafId,
+        relativePath = "$mushafId.pdf",
+        validator = { !isLocalFileInvalid(it) },
+        safValidator = { uri, size -> size > 1024L && mgr.hasSafPdfMagicHeader(uri) },
+      )
+      when (resolved) {
+        is ResolvedStorageFile.LocalFile -> return PdfOpenSource.LocalFile(resolved.file)
+        is ResolvedStorageFile.SafUri -> return PdfOpenSource.SafUri(mushafId, resolved.uri, resolved.sizeBytes)
+        null -> Unit
+      }
+    } else {
+      val offline = offlinePdfFile(mushafId)
+      if (!isLocalFileInvalid(offline)) return PdfOpenSource.LocalFile(offline)
+    }
+    return null
+  }
+
   private fun mapErrorToArabic(error: Throwable, contextLabel: String): String {
     return when (error) {
+      is StorageUnavailableException -> error.message ?: "غير متاح – وصّل الذاكرة أو اختر المجلد من جديد"
+      is InsufficientStorageSpaceException -> error.message ?: "لا توجد مساحة كافية على موقع التخزين المختار"
       is UnknownHostException, is ConnectException ->
         "لا يوجد اتصال بالإنترنت أثناء $contextLabel"
       is SocketTimeoutException ->
@@ -763,12 +860,32 @@ class PdfMushafRepository private constructor(
 
   fun startOfflineDownload(
     entry: PdfMushafEntry,
+    targetOverride: StorageTarget? = null,
     onCompleted: suspend () -> Unit = {},
   ) {
     if (transferJobs[entry.id]?.isActive == true) return
     val job = scope.launch(Dispatchers.IO) {
-      val target = offlinePdfFile(entry.id)
+      val mgr = storageManager
+      val chosenTarget = targetOverride
+        ?: mgr?.state?.value?.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+        ?: StorageTarget.INTERNAL_DEFAULT
+      val estBytes = if (entry.sizeMB > 0.0) (entry.sizeMB * 1024.0 * 1024.0).toLong() else 25L * 1024L * 1024L
+
       try {
+        if (mgr != null) {
+          mgr.ensureFreeSpace(chosenTarget, StorageCategory.PDF_MUSHAFS, estBytes).getOrThrow()
+        }
+
+        val localDirectTarget: File? = when (chosenTarget.kind) {
+          StorageTargetKind.INTERNAL -> offlinePdfFile(entry.id)
+          StorageTargetKind.SD_APP -> {
+            val dir = mgr?.localCategoryDirOrNull(chosenTarget, StorageCategory.PDF_MUSHAFS)
+              ?: throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+            File(dir, "${entry.id}.pdf")
+          }
+          StorageTargetKind.SAF_TREE -> null
+        }
+
         var copiedFromValidCache = false
         mutexFor(entry.id).withLock {
           updateTransferState(
@@ -782,40 +899,101 @@ class PdfMushafRepository private constructor(
           if (cached.exists() && isLocalFileInvalid(cached)) {
             cached.delete()
           }
-          if (cached.exists() && !isLocalFileInvalid(cached)) {
-            val part = File(persistentDir, "${entry.id}.pdf.part")
-            cached.copyTo(part, overwrite = true)
-            if (part.length() == cached.length() && PdfManifestParser.hasPdfMagicHeader(part)) {
-              if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
+
+          if (localDirectTarget != null) {
+            if (cached.exists() && !isLocalFileInvalid(cached)) {
+              val part = File(localDirectTarget.parentFile ?: persistentDir, "${entry.id}.pdf.part")
+              part.parentFile?.mkdirs()
+              cached.copyTo(part, overwrite = true)
+              if (part.length() == cached.length() && PdfManifestParser.hasPdfMagicHeader(part)) {
+                if (localDirectTarget.exists()) localDirectTarget.delete()
+                if (!part.renameTo(localDirectTarget)) {
+                  part.copyTo(localDirectTarget, overwrite = true)
+                  part.delete()
+                }
+                if (!isLocalFileInvalid(localDirectTarget)) {
+                  mgr?.recordItemLocation(
+                    category = StorageCategory.PDF_MUSHAFS,
+                    itemId = entry.id,
+                    target = chosenTarget,
+                    relativePath = "${entry.id}.pdf",
+                    safDocumentUri = null,
+                  )
+                  refreshFileStateFlows()
+                  updateTransferState(PdfMushafTransferState(mushafId = entry.id))
+                  copiedFromValidCache = true
+                } else {
+                  localDirectTarget.delete()
+                }
+              } else {
                 part.delete()
               }
-              if (!isLocalFileInvalid(target)) {
-                refreshFileStateFlows()
-                updateTransferState(PdfMushafTransferState(mushafId = entry.id))
-                copiedFromValidCache = true
-              } else {
-                target.delete()
-              }
-            } else {
-              part.delete()
             }
-          }
-          if (!copiedFromValidCache) {
-            downloadPdfToTarget(
-              entry = entry,
-              targetFile = target,
-              isOfflineDownload = true,
+            if (!copiedFromValidCache) {
+              downloadPdfToTarget(
+                entry = entry,
+                targetFile = localDirectTarget,
+                isOfflineDownload = true,
+              )
+              mgr?.recordItemLocation(
+                category = StorageCategory.PDF_MUSHAFS,
+                itemId = entry.id,
+                target = chosenTarget,
+                relativePath = "${entry.id}.pdf",
+                safDocumentUri = null,
+              )
+              refreshFileStateFlows()
+              updateTransferState(PdfMushafTransferState(mushafId = entry.id))
+            }
+          } else {
+            // SAF_TREE: stage/verify locally in cacheDir, then stream atomically to SAF tree
+            val stagedFile = File(cachePdfDir, "${entry.id}.pdf.safstage")
+            val sourceToUpload: File = if (cached.exists() && !isLocalFileInvalid(cached)) {
+              cached
+            } else {
+              downloadPdfToTarget(
+                entry = entry,
+                targetFile = stagedFile,
+                isOfflineDownload = true,
+                maxDownloadProgressPercent = 85,
+              )
+              stagedFile
+            }
+            val totalUploadBytes = sourceToUpload.length().coerceAtLeast(1L)
+            val safRes = mgr!!.writeFromLocalSourceToTarget(
+              sourceFile = sourceToUpload,
+              category = StorageCategory.PDF_MUSHAFS,
+              itemId = entry.id,
+              relativePath = "${entry.id}.pdf",
+              target = chosenTarget,
+              mimeType = "application/pdf",
+              onProgress = { copied, _ ->
+                val pct = (85 + ((copied * 14L) / totalUploadBytes).toInt()).coerceIn(85, 99)
+                updateTransferState(
+                  PdfMushafTransferState(
+                    mushafId = entry.id,
+                    isDownloadingOffline = true,
+                    progressPercent = pct,
+                    downloadedBytes = copied,
+                    totalBytes = totalUploadBytes,
+                  ),
+                )
+              },
             )
+            safRes.getOrThrow()
+            if (stagedFile.exists()) stagedFile.delete()
+            lastSafScannedIds = lastSafScannedIds + entry.id
             refreshFileStateFlows()
             updateTransferState(PdfMushafTransferState(mushafId = entry.id))
           }
         }
         onCompleted()
       } catch (e: CancellationException) {
+        File(cachePdfDir, "${entry.id}.pdf.safstage").delete()
         updateTransferState(PdfMushafTransferState(mushafId = entry.id))
         throw e
       } catch (e: Exception) {
+        File(cachePdfDir, "${entry.id}.pdf.safstage").delete()
         updateTransferState(
           PdfMushafTransferState(
             mushafId = entry.id,
@@ -831,6 +1009,7 @@ class PdfMushafRepository private constructor(
 
   suspend fun forceRedownloadOffline(
     entry: PdfMushafEntry,
+    targetOverride: StorageTarget? = null,
     onBeforeDelete: suspend () -> Unit = {},
     onCompleted: suspend () -> Unit = {},
   ) {
@@ -842,19 +1021,26 @@ class PdfMushafRepository private constructor(
         onBeforeDelete()
         offlinePdfFile(entry.id).delete()
         cachePdfFile(entry.id).delete()
+        storageManager?.deleteItemEverywhere(
+          category = StorageCategory.PDF_MUSHAFS,
+          itemId = entry.id,
+          relativePathOrDir = "${entry.id}.pdf",
+          isDirectory = false,
+        )
+        storageManager?.cleanupSafPdfTempForMushaf(entry.id)
+        lastSafScannedIds = lastSafScannedIds - entry.id
         remoteContentLengthCache.remove(entry.id)
         refreshFileStateFlows()
       }
     }
-    startOfflineDownload(entry, onCompleted = onCompleted)
+    startOfflineDownload(entry, targetOverride = targetOverride, onCompleted = onCompleted)
   }
 
-  suspend fun ensurePdfReadyForReader(
+  suspend fun ensurePdfSourceReadyForReader(
     entry: PdfMushafEntry,
     onBeforeDeleteStale: suspend (String) -> Unit = {},
-  ): Result<File> = withContext(Dispatchers.IO) {
+  ): Result<PdfOpenSource> = withContext(Dispatchers.IO) {
     runCatching {
-      // Wait for any in-flight download for this mushaf to finish atomically before checking/opening
       transferJobs[entry.id]?.let { inFlight ->
         if (inFlight.isActive) {
           inFlight.join()
@@ -872,7 +1058,7 @@ class PdfMushafRepository private constructor(
         var hadInvalidOffline = false
         if (offline.exists()) {
           if (!isLocalFileInvalid(offline)) {
-            return@withLock offline
+            return@withLock PdfOpenSource.LocalFile(offline)
           }
           onBeforeDeleteStale(entry.id)
           offline.delete()
@@ -880,17 +1066,35 @@ class PdfMushafRepository private constructor(
           refreshFileStateFlows()
         }
 
+        // Check SD card & SAF storage locations
+        val externalOffline = findExistingOfflineSource(entry.id)
+        if (externalOffline != null) {
+          return@withLock externalOffline
+        }
+
+        // If item was explicitly downloaded to an external location that is currently unplugged/unavailable,
+        // surface unavailable error unless a valid stream-cache copy already exists locally.
         val cached = cachePdfFile(entry.id)
         if (cached.exists()) {
           if (!hadInvalidOffline && !isLocalFileInvalid(cached)) {
-            return@withLock cached
+            return@withLock PdfOpenSource.LocalFile(cached)
           }
           onBeforeDeleteStale(entry.id)
           cached.delete()
           refreshFileStateFlows()
         }
 
+        val trackedExternal = storageManager?.state?.value
+          ?.itemLocations
+          ?.get(StorageLocationManager.buildItemKey(StorageCategory.PDF_MUSHAFS, entry.id))
+        if (trackedExternal != null && trackedExternal.target.kind != StorageTargetKind.INTERNAL) {
+          throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+        }
+
         val target = if (hadInvalidOffline) offline else cached
+        val estBytes = if (entry.sizeMB > 0.0) (entry.sizeMB * 1024.0 * 1024.0).toLong() else 25L * 1024L * 1024L
+        storageManager?.ensureFreeSpace(StorageTarget.INTERNAL_DEFAULT, StorageCategory.PDF_MUSHAFS, estBytes)?.getOrThrow()
+
         updateTransferState(
           PdfMushafTransferState(
             mushafId = entry.id,
@@ -907,7 +1111,7 @@ class PdfMushafRepository private constructor(
           )
           refreshFileStateFlows()
           updateTransferState(PdfMushafTransferState(mushafId = entry.id))
-          target
+          PdfOpenSource.LocalFile(target)
         } catch (e: CancellationException) {
           updateTransferState(PdfMushafTransferState(mushafId = entry.id))
           throw e
@@ -920,6 +1124,22 @@ class PdfMushafRepository private constructor(
             ),
           )
           throw IllegalStateException(msg, e)
+        }
+      }
+    }
+  }
+
+  suspend fun ensurePdfReadyForReader(
+    entry: PdfMushafEntry,
+    onBeforeDeleteStale: suspend (String) -> Unit = {},
+  ): Result<File> = withContext(Dispatchers.IO) {
+    ensurePdfSourceReadyForReader(entry, onBeforeDeleteStale).mapCatching { src ->
+      when (src) {
+        is PdfOpenSource.LocalFile -> src.file
+        is PdfOpenSource.SafUri -> {
+          val mgr = storageManager
+            ?: throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
+          mgr.materializeSafPdfToBoundedCache(entry.id, src.uri, src.sizeBytes).getOrThrow()
         }
       }
     }
@@ -943,6 +1163,7 @@ class PdfMushafRepository private constructor(
         cached.delete()
         File(persistentDir, "${entry.id}.pdf.part").delete()
         File(cachePdfDir, "${entry.id}.pdf.part").delete()
+        storageManager?.cleanupSafPdfTempForMushaf(entry.id)
         remoteContentLengthCache.remove(entry.id)
         refreshFileStateFlows()
 
@@ -985,6 +1206,7 @@ class PdfMushafRepository private constructor(
     entry: PdfMushafEntry,
     targetFile: File,
     isOfflineDownload: Boolean,
+    maxDownloadProgressPercent: Int = 99,
   ) = withContext(Dispatchers.IO) {
     targetFile.parentFile?.mkdirs()
     val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
@@ -1012,7 +1234,8 @@ class PdfMushafRepository private constructor(
             output.write(buffer, 0, read)
             downloaded += read
             val pct = if (estimatedTotal > 0L) {
-              ((downloaded * 100L) / estimatedTotal).toInt().coerceIn(0, 99)
+              ((downloaded * maxDownloadProgressPercent.toLong()) / estimatedTotal).toInt()
+                .coerceIn(0, maxDownloadProgressPercent)
             } else {
               0
             }
@@ -1043,6 +1266,7 @@ class PdfMushafRepository private constructor(
         partFile.delete()
         throw IllegalStateException("تعذر التحقق من سلامة الملف المُنزّل")
       }
+      if (targetFile.exists()) targetFile.delete()
       if (!partFile.renameTo(targetFile)) {
         partFile.copyTo(targetFile, overwrite = true)
         partFile.delete()
@@ -1059,6 +1283,8 @@ class PdfMushafRepository private constructor(
     transferJobs.remove(mushafId)?.cancel()
     File(persistentDir, "$mushafId.pdf.part").delete()
     File(cachePdfDir, "$mushafId.pdf.part").delete()
+    File(cachePdfDir, "$mushafId.pdf.safstage").delete()
+    File(cachePdfDir, "$mushafId.pdf.safstage.part").delete()
     updateTransferState(PdfMushafTransferState(mushafId = mushafId))
   }
 
@@ -1066,6 +1292,14 @@ class PdfMushafRepository private constructor(
     cancelTransfer(mushafId)
     offlinePdfFile(mushafId).delete()
     cachePdfFile(mushafId).delete()
+    storageManager?.deleteItemEverywhere(
+      category = StorageCategory.PDF_MUSHAFS,
+      itemId = mushafId,
+      relativePathOrDir = "$mushafId.pdf",
+      isDirectory = false,
+    )
+    storageManager?.cleanupSafPdfTempForMushaf(mushafId)
+    lastSafScannedIds = lastSafScannedIds - mushafId
     refreshFileStateFlows()
   }
 

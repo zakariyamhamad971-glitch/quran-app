@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
@@ -68,6 +69,9 @@ import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafEdition
 import com.example.data.quran.MushafItem
 import com.example.data.quran.MushafRegistry
+import com.example.data.storage.StoragePathSafety
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTargetKind
 import com.example.ui.theme.AmiriFontFamily
 
 @Composable
@@ -77,6 +81,7 @@ fun MushafSelectorScreen(
   onCancelDownload: (String) -> Unit,
   onClose: () -> Unit = {},
   modifier: Modifier = Modifier,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
 ) {
   BackHandler(onBack = onClose)
 
@@ -221,6 +226,9 @@ fun MushafSelectorScreen(
                     onCancel = { onCancelDownload(item.id) },
                   )
                 }
+                item(key = "selector_storage_note_wide") {
+                  TextMushafInternalStorageNotice(storageState = storageState)
+                }
               }
             }
           } else {
@@ -240,6 +248,9 @@ fun MushafSelectorScreen(
               ) {
                 item(key = "selector_header") {
                   MushafSelectorHeaderContent()
+                }
+                item(key = "selector_storage_note") {
+                  TextMushafInternalStorageNotice(storageState = storageState)
                 }
                 items(initialMushafs, key = { it.id }) { item ->
                   val state = downloadStates[item.id] ?: MushafDownloadState(mushafId = item.id)
@@ -265,6 +276,46 @@ fun MushafSelectorScreen(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun TextMushafInternalStorageNotice(
+  storageState: StorageSettingsUiState,
+) {
+  val internalFree = storageState.globalHealth.takeIf {
+    it.target.kind == StorageTargetKind.INTERNAL
+  }?.freeBytes ?: -1L
+  val freePart = if (internalFree >= 0L) {
+    " • المتاح: ${StoragePathSafety.formatBytesArabic(internalFree)}"
+  } else ""
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("mushaf_selector_storage_notice"),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.PhoneAndroid,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = "التحميل على: الذاكرة الداخلية (ثابت لأسرع قراءة)$freePart",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }

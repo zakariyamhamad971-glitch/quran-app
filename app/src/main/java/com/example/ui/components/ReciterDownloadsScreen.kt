@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +89,10 @@ import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
 import com.example.data.pdf.PdfMushafEntry
 import com.example.data.quran.SurahMeta
+import com.example.data.storage.StorageCategory
+import com.example.data.storage.StorageSettingsUiState
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageTargetKind
 import com.example.ui.theme.AmiriFontFamily
 
 @Composable
@@ -250,7 +256,18 @@ fun FullReciterManagerScreen(
   onRetryLoadReciters: () -> Unit = {},
   initialReciterKey: String? = null,
   modifier: Modifier = Modifier,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  onDownloadSurahToTarget: ((VerifiedReciter, Int, StorageTarget?) -> Unit)? = null,
+  onDownloadAllToTarget: ((VerifiedReciter, StorageTarget?) -> Unit)? = null,
+  onSetRecitersStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
+  onRefreshStorageHealth: () -> Unit = {},
 ) {
+  LaunchedEffect(Unit) {
+    onRefreshStorageHealth()
+  }
+  var selectedTargetOverride by remember { mutableStateOf<StorageTarget?>(null) }
   val (displayGroups, recitersByGroup) = remember(allReciters, pdfMushafs) {
     buildRiwayaGroupsAndAssignReciters(allReciters = allReciters, pdfMushafs = pdfMushafs)
   }
@@ -294,6 +311,15 @@ fun FullReciterManagerScreen(
           )
         },
         onClose = onClose,
+        storageState = storageState,
+        selectedTargetOverride = selectedTargetOverride,
+        onSelectTargetOverride = { chosen ->
+          selectedTargetOverride = chosen
+          if (chosen != null) onSetRecitersStorageTarget(chosen)
+        },
+        onSetRecitersStorageTarget = onSetRecitersStorageTarget,
+        onIsRiskySafUri = onIsRiskySafUri,
+        onRegisterSafUri = onRegisterSafUri,
         modifier = modifier,
       )
     }
@@ -333,16 +359,31 @@ fun FullReciterManagerScreen(
           transferStates = transferStates,
           reciterSummary = reciterSummaries[reciter.key] ?: ReciterStorageSummary(),
           batchSummary = batchSummary,
-          onDownloadSurah = { sId -> onDownloadSurah(reciter, sId) },
+          onDownloadSurah = { sId ->
+            onDownloadSurahToTarget?.invoke(reciter, sId, selectedTargetOverride)
+              ?: onDownloadSurah(reciter, sId)
+          },
           onCancelSurah = { sId -> onCancelSurah(reciter.key, sId) },
           onDeleteSurah = { sId -> onDeleteSurah(reciter, sId) },
-          onDownloadAll = { onDownloadAll(reciter) },
+          onDownloadAll = {
+            onDownloadAllToTarget?.invoke(reciter, selectedTargetOverride)
+              ?: onDownloadAll(reciter)
+          },
           onCancelAllForReciter = { onCancelAllForReciter(reciter.key) },
           onDeleteAllForReciter = { onDeleteAllForReciter(reciter) },
           onDismissLowStorageMessage = onDismissLowStorageMessage,
           onBack = {
             currentDest = ReciterNavDestination.PageBRiwayaReciters(dest.riwayaId, dest.riwayaName)
           },
+          storageState = storageState,
+          selectedTargetOverride = selectedTargetOverride,
+          onSelectTargetOverride = { chosen ->
+            selectedTargetOverride = chosen
+            if (chosen != null) onSetRecitersStorageTarget(chosen)
+          },
+          onSetRecitersStorageTarget = onSetRecitersStorageTarget,
+          onIsRiskySafUri = onIsRiskySafUri,
+          onRegisterSafUri = onRegisterSafUri,
           modifier = modifier,
         )
       }
@@ -364,9 +405,24 @@ private fun PageARiwayatListScreen(
   onRetryLoadReciters: () -> Unit,
   onSelectRiwaya: (RiwayaUiGroup) -> Unit,
   onClose: () -> Unit,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  selectedTargetOverride: StorageTarget? = null,
+  onSelectTargetOverride: (StorageTarget?) -> Unit = {},
+  onSetRecitersStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onClose)
+  var showUnavailableReselectPicker by remember { mutableStateOf(false) }
+  val launchReselectSaf = rememberSafTreePickerLauncher(
+    isRiskyUri = onIsRiskySafUri,
+    onConfirmedUri = { uri ->
+      val t = onRegisterSafUri(uri)
+      onSelectTargetOverride(t)
+      onSetRecitersStorageTarget(t)
+    },
+  )
 
   Surface(
     modifier = modifier
@@ -486,6 +542,26 @@ private fun PageARiwayatListScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
+            item(key = "reciters_storage_chooser") {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DownloadTargetChooserRow(
+                  category = StorageCategory.RECITERS,
+                  storageState = storageState,
+                  selectedTargetOverride = selectedTargetOverride,
+                  onSelectTargetOverride = onSelectTargetOverride,
+                  onIsRiskySafUri = onIsRiskySafUri,
+                  onRegisterSafUri = onRegisterSafUri,
+                )
+                val recUnavailable = !storageState.isCategoryAvailable(StorageCategory.RECITERS) ||
+                  storageState.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty().isNotEmpty()
+                if (recUnavailable) {
+                  UnavailableStorageNoticeBanner(
+                    onReselectFolder = { showUnavailableReselectPicker = true },
+                    onRetryDownload = onRetryLoadReciters,
+                  )
+                }
+              }
+            }
             items(
               items = groups,
               key = { "riwaya_group_${it.id}" },
@@ -560,6 +636,34 @@ private fun PageARiwayatListScreen(
         }
       }
     }
+  }
+
+  if (showUnavailableReselectPicker) {
+    val current = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.RECITERS)
+    StorageTargetPickerDialog(
+      title = "أعد اختيار مكان التحميل (القراء)",
+      currentTarget = current,
+      globalTarget = storageState.globalTarget,
+      allowUseGlobalOption = true,
+      isUsingGlobal = selectedTargetOverride == null && storageState.categoryOverrides[StorageCategory.RECITERS] == null,
+      sdVolumes = storageState.sdVolumes,
+      internalFreeBytes = storageState.globalHealth.takeIf { it.target.kind == StorageTargetKind.INTERNAL }?.freeBytes ?: -1L,
+      onSelectInternal = {
+        onSelectTargetOverride(StorageTarget.INTERNAL_DEFAULT)
+        onSetRecitersStorageTarget(StorageTarget.INTERNAL_DEFAULT)
+      },
+      onSelectUseGlobal = {
+        onSelectTargetOverride(null)
+        onSetRecitersStorageTarget(null)
+      },
+      onSelectSdVolume = { vol ->
+        val t = vol.toTarget()
+        onSelectTargetOverride(t)
+        onSetRecitersStorageTarget(t)
+      },
+      onLaunchSafPicker = launchReselectSaf,
+      onDismiss = { showUnavailableReselectPicker = false },
+    )
   }
 }
 
@@ -785,6 +889,12 @@ private fun PageCReciterSurahsScreen(
   onDeleteAllForReciter: () -> Unit,
   onDismissLowStorageMessage: () -> Unit,
   onBack: () -> Unit,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  selectedTargetOverride: StorageTarget? = null,
+  onSelectTargetOverride: (StorageTarget?) -> Unit = {},
+  onSetRecitersStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
@@ -792,6 +902,15 @@ private fun PageCReciterSurahsScreen(
   val requestNotifPermissionIfNeeded = rememberNotificationPermissionRequester()
   var showDeleteAllConfirm by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
+  var showUnavailableReselectPicker by remember { mutableStateOf(false) }
+  val launchReselectSaf = rememberSafTreePickerLauncher(
+    isRiskyUri = onIsRiskySafUri,
+    onConfirmedUri = { uri ->
+      val t = onRegisterSafUri(uri)
+      onSelectTargetOverride(t)
+      onSetRecitersStorageTarget(t)
+    },
+  )
   val listState = rememberLazyListState()
 
   val orderedSurahs = remember(surahs) {
@@ -1020,6 +1139,29 @@ private fun PageCReciterSurahsScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          DownloadTargetChooserRow(
+            category = StorageCategory.RECITERS,
+            storageState = storageState,
+            selectedTargetOverride = selectedTargetOverride,
+            onSelectTargetOverride = onSelectTargetOverride,
+            onIsRiskySafUri = onIsRiskySafUri,
+            onRegisterSafUri = onRegisterSafUri,
+          )
+          val recUnavailable = !storageState.isCategoryAvailable(StorageCategory.RECITERS) ||
+            storageState.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty().isNotEmpty()
+          if (recUnavailable) {
+            UnavailableStorageNoticeBanner(
+              onReselectFolder = { showUnavailableReselectPicker = true },
+            )
+          }
+        }
+
         if (batchSummary.lowStorageMessage != null) {
           Surface(
             color = MaterialTheme.colorScheme.errorContainer,
@@ -1149,6 +1291,34 @@ private fun PageCReciterSurahsScreen(
           Text("إلغاء")
         }
       },
+    )
+  }
+
+  if (showUnavailableReselectPicker) {
+    val current = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.RECITERS)
+    StorageTargetPickerDialog(
+      title = "أعد اختيار مكان التحميل (القراء)",
+      currentTarget = current,
+      globalTarget = storageState.globalTarget,
+      allowUseGlobalOption = true,
+      isUsingGlobal = selectedTargetOverride == null && storageState.categoryOverrides[StorageCategory.RECITERS] == null,
+      sdVolumes = storageState.sdVolumes,
+      internalFreeBytes = storageState.globalHealth.takeIf { it.target.kind == StorageTargetKind.INTERNAL }?.freeBytes ?: -1L,
+      onSelectInternal = {
+        onSelectTargetOverride(StorageTarget.INTERNAL_DEFAULT)
+        onSetRecitersStorageTarget(StorageTarget.INTERNAL_DEFAULT)
+      },
+      onSelectUseGlobal = {
+        onSelectTargetOverride(null)
+        onSetRecitersStorageTarget(null)
+      },
+      onSelectSdVolume = { vol ->
+        val t = vol.toTarget()
+        onSelectTargetOverride(t)
+        onSetRecitersStorageTarget(t)
+      },
+      onLaunchSafPicker = launchReselectSaf,
+      onDismiss = { showUnavailableReselectPicker = false },
     )
   }
 }
@@ -1388,6 +1558,10 @@ fun ReciterDownloadsScreen(
   onDismissLowStorageMessage: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  onSetRecitersStorageTarget: (StorageTarget?) -> Unit = {},
+  onIsRiskySafUri: (Uri) -> Boolean = { false },
+  onRegisterSafUri: (Uri) -> StorageTarget = { StorageTarget.INTERNAL_DEFAULT },
 ) {
   PageCReciterSurahsScreen(
     reciter = reciter,
@@ -1405,6 +1579,10 @@ fun ReciterDownloadsScreen(
     onDeleteAllForReciter = onDeleteAllForReciter,
     onDismissLowStorageMessage = onDismissLowStorageMessage,
     onBack = onClose,
+    storageState = storageState,
+    onSetRecitersStorageTarget = onSetRecitersStorageTarget,
+    onIsRiskySafUri = onIsRiskySafUri,
+    onRegisterSafUri = onRegisterSafUri,
     modifier = modifier,
   )
 }

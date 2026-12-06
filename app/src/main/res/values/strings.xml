@@ -67,4 +67,17 @@
     <string name="widget_preview_hijri">١٥ جمادى الآخرة ١٤٤٨ هـ</string>
     <string name="widget_preview_mushaf">مصحف المدينة ١٤٢١</string>
     <string name="widget_preview_last_read">آخر قراءة: سورة الكهف • ص ٢٩٣</string>
+    <string name="settings_add_widget_title">إضافة ودجت المواقيت للشاشة الرئيسية</string>
+    <string name="settings_add_widget_subtitle">عرض الصلاة القادمة والعد التنازلي وآخر قراءة على شاشتك</string>
+    <string name="settings_add_widget_toast">اتبع رسالة النظام لإضافة الودجت</string>
+    <string name="settings_add_widget_manual_title">خطوات إضافة الودجت</string>
+    <string name="settings_add_widget_manual_steps">اضغط ضغطة طويلة على مكان فاضي في الشاشة الرئيسية ثم الودجات ثم ابحث عن قبسات ثم قبسات – المواقيت ثم إضافة</string>
+    <string name="storage_location_title">مكان التحميل</string>
+    <string name="storage_internal_label">الذاكرة الداخلية</string>
+    <string name="storage_saf_label">مجلد على الذاكرة الداخلية أو بطاقة SD أو ذاكرة خارجية (SSD / هارد / فلاشة)</string>
+    <string name="storage_sd_app_label">مجلد التطبيق على بطاقة SD</string>
+    <string name="storage_download_folder_warning">بعض الأجهزة وتطبيقات التنظيف بتمسح مجلد التنزيلات تلقائيًا. اختر مجلدًا آخر ثابتًا مثل Qabasat</string>
+    <string name="storage_unavailable_status">غير متاح – وصّل الذاكرة أو اختر المجلد من جديد</string>
+    <string name="storage_unavailable_short">غير متاح – وصّل الذاكرة</string>
+    <string name="storage_adhan_internal_note">تنبيهات الأذان وملفات المؤذنين والإقامة والتحديثات تبقى دائمًا في الذاكرة الداخلية لضمان عمل المنبهات في وقتها.</string>
 </resources>

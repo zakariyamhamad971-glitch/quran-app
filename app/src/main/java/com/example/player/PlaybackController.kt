@@ -408,11 +408,16 @@ class PlaybackController(
     }
 
     scope.launch {
-      val localFile = audioCacheManager.getLocalAudioFileIfValid(reciter.key, surahId)
+      val localSource = audioCacheManager.getLocalAudioSourceIfValid(reciter.key, surahId)
+      val localUriString = when (localSource) {
+        is com.example.data.storage.ResolvedStorageFile.LocalFile -> Uri.fromFile(localSource.file).toString()
+        is com.example.data.storage.ResolvedStorageFile.SafUri -> localSource.uri.toString()
+        null -> null
+      }
       var isOffline = false
       var resolved: com.example.data.audio.ResolvedRecitationAudio? = null
 
-      if (localFile != null) {
+      if (localUriString != null) {
         isOffline = true
         val localTimings = if (reciter.isPdfModeReciter) {
           audioRepository.resolvePdfLocalTimings(reciter, surahId)
@@ -421,14 +426,14 @@ class PlaybackController(
         }
         resolved = if (localTimings.isNotEmpty()) {
           com.example.data.audio.ResolvedRecitationAudio.SingleTimedTrack(
-            streamUrl = Uri.fromFile(localFile).toString(),
+            streamUrl = localUriString,
             ayahTimings = localTimings,
             timingSourceLabel = "ملف محلي متزامن",
             matchesSelectedMoshafUrl = true,
           )
         } else {
           com.example.data.audio.ResolvedRecitationAudio.UntimedSingleTrack(
-            streamUrl = Uri.fromFile(localFile).toString(),
+            streamUrl = localUriString,
           )
         }
       } else {
@@ -450,7 +455,7 @@ class PlaybackController(
         return@launch
       }
 
-      if (localFile == null && autoPlay) {
+      if (localSource == null && autoPlay) {
         val preferredWholeSurahUrl = when (resolved) {
           is com.example.data.audio.ResolvedRecitationAudio.SingleTimedTrack ->
             if (resolved.matchesSelectedMoshafUrl) resolved.streamUrl else null

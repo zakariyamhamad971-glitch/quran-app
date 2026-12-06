@@ -6,6 +6,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.compose.runtime.Immutable
+import com.example.data.storage.StorageTarget
+import com.example.data.storage.StorageUnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +127,7 @@ internal data class AudioDownloadQueueItem(
   val url: String,
   val reciterName: String,
   val surahName: String,
+  val targetStorageJson: String? = null,
 )
 
 class AudioDownloadManager internal constructor(
@@ -134,10 +137,14 @@ class AudioDownloadManager internal constructor(
   private val scope: CoroutineScope,
   private val onStartForegroundService: (Context) -> Unit = { ctx -> AudioDownloadService.start(ctx) },
   private val downloadExecutor: suspend (AudioDownloadQueueItem, (Float) -> Unit) -> Result<File> = { item, onProgress ->
+    val targetOverride = item.targetStorageJson?.let { raw ->
+      runCatching { StorageTarget.fromJson(JSONObject(raw)) }.getOrNull()
+    }
     cacheManager.downloadSurah(
       reciterKey = item.reciterKey,
       surahId = item.surahId,
       url = item.url,
+      targetOverride = targetOverride,
       onProgress = onProgress,
     )
   },
@@ -228,11 +235,13 @@ class AudioDownloadManager internal constructor(
     surahId: Int,
     surahName: String,
     url: String,
+    targetOverride: StorageTarget? = null,
   ) {
     if (surahId !in 1..114 || url.isBlank()) return
     val key = cacheManager.cacheKey(reciter.key, surahId)
+    val targetJson = targetOverride?.toJson()?.toString()
     scope.launch {
-      if (cacheManager.getLocalAudioFileIfValid(reciter.key, surahId) != null) {
+      if (cacheManager.getLocalAudioSourceIfValid(reciter.key, surahId) != null) {
         return@launch
       }
       enqueueItems(
@@ -244,6 +253,7 @@ class AudioDownloadManager internal constructor(
             url = url,
             reciterName = reciter.displayName,
             surahName = surahName.ifBlank { "سورة $surahId" },
+            targetStorageJson = targetJson,
           ),
         ),
         clearLowStorage = true,
@@ -260,7 +270,7 @@ class AudioDownloadManager internal constructor(
     if (surahId !in 1..114 || url.isBlank()) return
     val key = cacheManager.cacheKey(reciter.key, surahId)
     scope.launch {
-      if (cacheManager.getLocalAudioFileIfValid(reciter.key, surahId) != null) {
+      if (cacheManager.getLocalAudioSourceIfValid(reciter.key, surahId) != null) {
         return@launch
       }
       val alreadyTracked = stateMutex.withLock {
@@ -288,9 +298,11 @@ class AudioDownloadManager internal constructor(
     reciter: VerifiedReciter,
     surahNamesById: Map<Int, String>,
     urlBuilder: (VerifiedReciter, Int) -> String?,
+    targetOverride: StorageTarget? = null,
   ) {
     val surahs = reciter.availableSurahs.sorted()
     if (surahs.isEmpty()) return
+    val targetJson = targetOverride?.toJson()?.toString()
     scope.launch {
       cacheManager.refreshDownloadedKeys()
       val items = ArrayList<AudioDownloadQueueItem>(surahs.size)
@@ -305,6 +317,7 @@ class AudioDownloadManager internal constructor(
           url = url,
           reciterName = reciter.displayName,
           surahName = surahNamesById[surahId].orEmpty().ifBlank { "سورة $surahId" },
+          targetStorageJson = targetJson,
         )
       }
       if (items.isNotEmpty()) {
@@ -630,8 +643,8 @@ class AudioDownloadManager internal constructor(
       }
 
       val err = res.exceptionOrNull()
-      if (err is LowStorageException) {
-        handleLowStorageAbort(item, err.message ?: "مساحة التخزين منخفضة، تعذر إكمال التحميل")
+      if (err is LowStorageException || err is StorageUnavailableException) {
+        handleLowStorageAbort(item, err.message ?: "مساحة التخزين منخفضة أو غير متاحة، تعذر إكمال التحميل")
         return
       }
 
@@ -820,6 +833,9 @@ class AudioDownloadManager internal constructor(
             put("url", item.url)
             put("reciterName", item.reciterName)
             put("surahName", item.surahName)
+            if (!item.targetStorageJson.isNullOrBlank()) {
+              put("targetStorageJson", item.targetStorageJson)
+            }
           },
         )
       }
@@ -854,6 +870,7 @@ class AudioDownloadManager internal constructor(
                 url = url,
                 reciterName = obj.optString("reciterName"),
                 surahName = obj.optString("surahName"),
+                targetStorageJson = obj.optString("targetStorageJson").takeIf { it.isNotBlank() },
               ),
             )
           }

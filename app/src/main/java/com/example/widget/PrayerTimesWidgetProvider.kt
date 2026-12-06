@@ -349,15 +349,29 @@ object PrayerWidgetUpdater {
   private fun scanLocalPdfIdsSafely(context: Context): Set<String> {
     return runCatching {
       val ids = HashSet<String>()
-      val dirs = listOf(
-        File(context.filesDir, "pdf_mushafs"),
-        File(context.cacheDir, "pdf_mushafs"),
-      )
+      val dirs = ArrayList<File>().apply {
+        add(File(context.filesDir, "pdf_mushafs"))
+        add(File(context.cacheDir, "pdf_mushafs"))
+      }
+      val mgr = com.example.data.storage.StorageLocationManager.getInstance(context)
+      mgr.detectRemovableSdVolumes().forEach { vol ->
+        dirs.add(File(File(vol.rootDirPath), com.example.data.storage.StorageCategory.PDF_MUSHAFS.subDirName))
+      }
       for (dir in dirs) {
         dir.listFiles()?.forEach { f ->
           if (f.isFile && f.name.endsWith(".pdf") && PdfManifestParser.hasPdfMagicHeader(f)) {
             ids += f.name.removeSuffix(".pdf")
           }
+        }
+      }
+      val st = mgr.state.value
+      val unavailable = st.unavailableItemsByCategory[com.example.data.storage.StorageCategory.PDF_MUSHAFS].orEmpty()
+      for ((key, loc) in st.itemLocations) {
+        if (loc.category == com.example.data.storage.StorageCategory.PDF_MUSHAFS &&
+          loc.target.kind == com.example.data.storage.StorageTargetKind.SAF_TREE &&
+          !unavailable.contains(key)
+        ) {
+          ids += key.removePrefix("${com.example.data.storage.StorageCategory.PDF_MUSHAFS.key}:")
         }
       }
       ids
