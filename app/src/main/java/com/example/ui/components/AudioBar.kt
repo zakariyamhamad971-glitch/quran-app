@@ -202,6 +202,11 @@ fun PlaybackControlSheet(
   onPlaybackStarted: () -> Unit = {},
   isPdfMode: Boolean = false,
   recitersEmptyForRiwaya: Boolean = false,
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onOpenOtherRiwaya: (() -> Unit)? = null,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   BackHandler(onBack = onDismiss)
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -242,19 +247,19 @@ fun PlaybackControlSheet(
   val hasReciter = audioState.currentReciter != null
   val timingSupported = hasReciter && (!audioState.currentReciter!!.isPdfModeReciter || audioState.currentReciter!!.hasAyahTiming)
   val reciterUntimedPdf = hasReciter && audioState.currentReciter!!.isPdfModeReciter && !audioState.currentReciter!!.hasAyahTiming
-  val transportEnabled = !(isPdfMode && recitersEmptyForRiwaya) && hasReciter
+  val noOwnRecitersAndNoOther = isPdfMode && recitersEmptyForRiwaya && !hasReciter
+  val transportEnabled = hasReciter && !noOwnRecitersAndNoOther
 
   val playbackStatusText = remember(
     audioState.activeRange,
     audioState.activePlayingVerseKey,
     audioState.isPlaying,
     audioState.hasAyahTiming,
-    recitersEmptyForRiwaya,
-    isPdfMode,
+    noOwnRecitersAndNoOther,
   ) {
     buildString {
       val activeKey = audioState.activePlayingVerseKey
-      if (isPdfMode && recitersEmptyForRiwaya) {
+      if (noOwnRecitersAndNoOther) {
         append("لا يوجد قارئ متاح لهذه الرواية حاليًا")
       } else if (activeKey != null) {
         append("تُقرأ الآن: آية ${activeKey.substringAfter(":")}")
@@ -301,8 +306,67 @@ fun PlaybackControlSheet(
             modifier = Modifier.testTag("playback_current_reciter_name"),
           )
         }
+        if (mushafHasOwnReciters && !isListeningOtherRiwaya && onOpenOtherRiwaya != null) {
+          OutlinedButton(
+            onClick = onOpenOtherRiwaya,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+              .padding(end = 4.dp)
+              .testTag("playback_open_other_riwaya_button"),
+          ) {
+            Text("قراءة أخرى", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+          }
+        }
         IconButton(onClick = onDismiss) {
           Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+        }
+      }
+
+      if (isListeningOtherRiwaya && hasReciter) {
+        val riwayaLabel = activeOtherRiwayaName?.takeIf { it.isNotBlank() }
+          ?: audioState.currentReciter?.riwayaName?.takeIf { it.isNotBlank() }
+          ?: "حفص عن عاصم"
+        Spacer(Modifier.height(8.dp))
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("playback_other_riwaya_banner"),
+        ) {
+          Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = "تستمع بقراءة: $riwayaLabel – $reciterName",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              if (onOpenOtherRiwaya != null) {
+                OutlinedButton(
+                  onClick = onOpenOtherRiwaya,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                  Text("قراءة أخرى", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              if (mushafHasOwnReciters && onReturnToMushafReciter != null) {
+                Button(
+                  onClick = onReturnToMushafReciter,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.testTag("playback_return_to_mushaf_reciter_button"),
+                ) {
+                  Text("العودة لقارئ المصحف", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+          }
         }
       }
 
@@ -377,19 +441,33 @@ fun PlaybackControlSheet(
             }
           }
 
-          if (isPdfMode && recitersEmptyForRiwaya) {
+          if (noOwnRecitersAndNoOther) {
             Spacer(Modifier.height(6.dp))
             Surface(
               shape = RoundedCornerShape(10.dp),
               color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Text(
-                text = "لا يوجد قارئ متاح لهذه الرواية حاليًا",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
+              Column(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-              )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = "لا يوجد قارئ متاح لهذه الرواية حاليًا",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.error,
+                )
+                if (onOpenOtherRiwaya != null) {
+                  Button(
+                    onClick = onOpenOtherRiwaya,
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .testTag("playback_listen_other_riwaya_button"),
+                  ) {
+                    Text("الاستماع بقراءة أخرى")
+                  }
+                }
+              }
             }
           } else if (reciterUntimedPdf) {
             Spacer(Modifier.height(6.dp))
@@ -560,6 +638,7 @@ fun PlaybackControlSheet(
             ayahText = startAyahText,
             maxAyah = startMaxAyah,
             ayahInputTag = "range_start_ayah_input",
+            enabled = timingSupported,
             onOpenSurahPicker = { pickingStartSurah = true },
             onOpenAyahGrid = { pickingStartAyah = true },
             onAyahTextChange = { startAyahText = it },
@@ -582,6 +661,7 @@ fun PlaybackControlSheet(
             ayahText = endAyahText,
             maxAyah = endMaxAyah,
             ayahInputTag = "range_end_ayah_input",
+            enabled = timingSupported,
             onOpenSurahPicker = { pickingEndSurah = true },
             onOpenAyahGrid = { pickingEndAyah = true },
             onAyahTextChange = { endAyahText = it },
@@ -745,6 +825,10 @@ fun PersistentAudioBar(
   onOpenReciterPicker: () -> Unit,
   modifier: Modifier = Modifier,
   onOpenRangePicker: () -> Unit = onOpenReciterPicker,
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   val playbackStatusText = remember(
     audioState.activeRange,
@@ -813,19 +897,40 @@ fun PersistentAudioBar(
               modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text(
-              text = "القارئ:",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-              text = reciterName,
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            if (isListeningOtherRiwaya && audioState.currentReciter != null) {
+              val riwayaLabel = activeOtherRiwayaName?.takeIf { it.isNotBlank() }
+                ?: audioState.currentReciter.riwayaName.ifBlank { "حفص عن عاصم" }
+              Text(
+                text = "تستمع بقراءة: $riwayaLabel – $reciterName",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            } else {
+              Text(
+                text = "القارئ:",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = reciterName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (isListeningOtherRiwaya && mushafHasOwnReciters && onReturnToMushafReciter != null) {
+            TextButton(
+              onClick = onReturnToMushafReciter,
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+              modifier = Modifier.testTag("persistent_return_to_mushaf_reciter_button"),
+            ) {
+              Text("العودة لقارئ المصحف", style = MaterialTheme.typography.labelSmall)
+            }
           }
           Icon(
             imageVector = Icons.Filled.KeyboardArrowUp,
@@ -1121,6 +1226,10 @@ fun CompactDockedAudioPlayer(
   onPrevSurah: () -> Unit,
   onCycleSpeed: () -> Unit,
   modifier: Modifier = Modifier,
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   val reciterName = audioState.currentReciter?.displayName ?: "اختر القارئ"
   val surahLabel = if (audioState.currentSurahName.isNotBlank()) {
@@ -1148,6 +1257,47 @@ fun CompactDockedAudioPlayer(
         .fillMaxWidth()
         .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
+      if (isListeningOtherRiwaya && audioState.currentReciter != null) {
+        val riwayaLabel = activeOtherRiwayaName?.takeIf { it.isNotBlank() }
+          ?: audioState.currentReciter.riwayaName.ifBlank { "حفص عن عاصم" }
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .testTag("compact_other_riwaya_banner"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "تستمع بقراءة: $riwayaLabel – $reciterName",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            if (mushafHasOwnReciters && onReturnToMushafReciter != null) {
+              Text(
+                text = "العودة لقارئ المصحف",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(6.dp))
+                  .clickable(onClick = onReturnToMushafReciter)
+                  .padding(horizontal = 6.dp, vertical = 2.dp)
+                  .testTag("compact_return_to_mushaf_reciter_button"),
+              )
+            }
+          }
+        }
+      }
       // Top row: Tappable Reciter Name (opens popup right above), Current Surah, Speed Pill, Up Arrow to reopen full sheet
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1380,6 +1530,11 @@ fun CompactRecitersPopup(
   onSelectReciterStyle: (VerifiedReciter, ReciterMoshafStyle) -> Unit = { r, s ->
     onSelectReciter(r.withSelectedStyle(s))
   },
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onOpenOtherRiwaya: (() -> Unit)? = null,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   BackHandler(onBack = onDismiss)
   var showAllCatalog by remember { mutableStateOf(false) }
@@ -1403,7 +1558,7 @@ fun CompactRecitersPopup(
       .widthIn(max = 520.dp)
       .fillMaxWidth()
       .padding(horizontal = 14.dp)
-      .heightIn(max = 320.dp)
+      .heightIn(max = 360.dp)
       .clickable(interactionSource = noopInteraction, indication = null, onClick = {})
       .testTag("compact_reciters_popup"),
     shape = RoundedCornerShape(16.dp),
@@ -1428,6 +1583,16 @@ fun CompactRecitersPopup(
           color = MaterialTheme.colorScheme.primary,
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          if (mushafHasOwnReciters && onOpenOtherRiwaya != null) {
+            OutlinedButton(
+              onClick = onOpenOtherRiwaya,
+              shape = RoundedCornerShape(10.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+              modifier = Modifier.testTag("compact_popup_other_riwaya_button"),
+            ) {
+              Text("قراءة أخرى", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+          }
           if (!isPdfMode && additionalReciters.isNotEmpty()) {
             FilterChip(
               selected = showAllCatalog,
@@ -1451,6 +1616,46 @@ fun CompactRecitersPopup(
               contentDescription = "إغلاق قائمة القراء",
               modifier = Modifier.size(18.dp),
             )
+          }
+        }
+      }
+
+      if (isListeningOtherRiwaya && activeReciter != null) {
+        val riwayaLabel = activeOtherRiwayaName?.takeIf { it.isNotBlank() }
+          ?: activeReciter.riwayaName.ifBlank { "حفص عن عاصم" }
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "تستمع بقراءة: $riwayaLabel – ${activeReciter.displayName}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            if (mushafHasOwnReciters && onReturnToMushafReciter != null) {
+              TextButton(
+                onClick = {
+                  onReturnToMushafReciter()
+                  onDismiss()
+                },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+              ) {
+                Text("العودة لقارئ المصحف", style = MaterialTheme.typography.labelSmall)
+              }
+            }
           }
         }
       }
@@ -1515,11 +1720,12 @@ fun CompactRecitersPopup(
         }
 
         displayed.isEmpty() -> {
-          Box(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .height(80.dp),
-            contentAlignment = Alignment.Center,
+              .padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Text(
               text = if (searchQuery.isNotBlank()) "لا توجد نتائج مطابقة" else "لا يوجد قارئ متاح لهذه الرواية حاليًا",
@@ -1527,6 +1733,14 @@ fun CompactRecitersPopup(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center,
             )
+            if (searchQuery.isBlank() && onOpenOtherRiwaya != null) {
+              Button(
+                onClick = onOpenOtherRiwaya,
+                modifier = Modifier.testTag("compact_popup_listen_other_riwaya_button"),
+              ) {
+                Text("الاستماع بقراءة أخرى", style = MaterialTheme.typography.labelMedium)
+              }
+            }
           }
         }
 

@@ -466,6 +466,43 @@ class AudioRepository(
   ): Result<List<VerifiedReciter>> =
     riwayatClient.fetchRecitersForRiwayas(apiRiwayaIds, forceRefresh)
 
+  suspend fun getAvailableOtherRiwayat(
+    forceRefresh: Boolean = false,
+  ): Result<List<Mp3QuranRiwayaInfo>> =
+    riwayatClient.getAvailableRiwayatWithReciters(forceRefresh)
+
+  suspend fun getRecitersForOtherRiwaya(
+    riwayaId: Int,
+    riwayaName: String = "",
+    forceRefresh: Boolean = false,
+  ): Result<List<VerifiedReciter>> = withContext(Dispatchers.IO) {
+    if (riwayaId == 1) {
+      return@withContext runCatching {
+        val (primary, additional) = getVerifiedRecitersCatalog().getOrThrow()
+        val label = riwayaName.ifBlank { "حفص عن عاصم" }
+        (primary + additional)
+          .filter { it.isPlayable }
+          .map { r ->
+            r.copy(
+              riwayaId = 1,
+              riwayaName = label,
+              isPdfModeReciter = false,
+            )
+          }
+          .distinctBy { it.key }
+      }
+    }
+    riwayatClient.fetchRecitersForRiwayas(listOf(riwayaId), forceRefresh)
+      .map { list ->
+        val label = riwayaName.trim()
+        if (label.isNotEmpty()) {
+          list.map { r -> if (r.riwayaName.isBlank()) r.copy(riwayaName = label) else r }
+        } else {
+          list
+        }
+      }
+  }
+
   suspend fun getHafsDownloadableRecitersFast(): Result<List<VerifiedReciter>> = withContext(Dispatchers.IO) {
     runCatching {
       val hafsPair = getVerifiedRecitersCatalog().getOrThrow()

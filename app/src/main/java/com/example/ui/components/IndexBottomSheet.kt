@@ -220,6 +220,10 @@ fun FullScreenQuranIndex(
   onCycleSpeed: (Float) -> Unit,
   onOpenReciterPicker: () -> Unit,
   onBackToHome: () -> Unit = {},
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onReturnToMushafReciter: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   var isSearchOpen by rememberSaveable { mutableStateOf(false) }
@@ -652,6 +656,10 @@ fun FullScreenQuranIndex(
         showFullPlayerSheet = false
         onOpenReciterPicker()
       },
+      isListeningOtherRiwaya = isListeningOtherRiwaya,
+      activeOtherRiwayaName = activeOtherRiwayaName,
+      mushafHasOwnReciters = mushafHasOwnReciters,
+      onReturnToMushafReciter = onReturnToMushafReciter,
     )
   }
 }
@@ -744,6 +752,10 @@ private fun IndexFullPlayerSheetHost(
   onPrevSurah: () -> Unit,
   onCycleSpeed: (Float) -> Unit,
   onOpenReciterPicker: () -> Unit,
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -761,6 +773,10 @@ private fun IndexFullPlayerSheetHost(
       onPrevSurah = onPrevSurah,
       onCycleSpeed = { onCycleSpeed(fullAudioState.playbackSpeed) },
       onOpenReciterPicker = onOpenReciterPicker,
+      isListeningOtherRiwaya = isListeningOtherRiwaya,
+      activeOtherRiwayaName = activeOtherRiwayaName,
+      mushafHasOwnReciters = mushafHasOwnReciters,
+      onReturnToMushafReciter = onReturnToMushafReciter,
     )
   }
 }

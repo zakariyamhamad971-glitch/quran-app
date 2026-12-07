@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.prefs.ReaderPreferences
 import com.example.data.storage.SdVolumeInfo
 import com.example.data.storage.StorageCategory
 import com.example.data.storage.StorageHealthInfo
@@ -63,6 +64,7 @@ import com.example.data.storage.StoragePathSafety
 import com.example.data.storage.StorageSettingsUiState
 import com.example.data.storage.StorageTarget
 import com.example.data.storage.StorageTargetKind
+import com.example.data.storage.TransferStatus
 
 /**
  * Reusable SAF tree folder picker that automatically checks for risky folder names
@@ -527,11 +529,16 @@ fun StorageLocationSettingsSection(
   onConfirmDeleteMigratedSources: () -> Unit,
   onKeepMigratedSources: () -> Unit,
   onDismissStorageMigrationStatus: () -> Unit,
+  hotCacheMaxBytes: Long = ReaderPreferences.HOT_CACHE_1_GB,
+  hotCacheUsageBytes: Long = 0L,
+  onSetHotCacheMaxBytes: (Long) -> Unit = {},
+  onClearLocalHotCache: () -> Unit = {},
 ) {
   var pickerTargetScope by remember { mutableStateOf<StorageCategory?>(null) }
   var showGlobalPicker by remember { mutableStateOf(false) }
   var showMigrationDestPicker by remember { mutableStateOf(false) }
   var showCategoryOverrides by remember { mutableStateOf(false) }
+  var showClearHotCacheConfirm by remember { mutableStateOf(false) }
 
   // Active SAF launcher for either global, category override, or migration destination
   var safPickerPurpose by remember { mutableStateOf<String>("global") }
@@ -766,6 +773,114 @@ fun StorageLocationSettingsSection(
       }
     }
 
+    // Fast Local Hot Cache ("النسخة المحلية السريعة") settings card
+    val pendingBackgroundCount = remember(storageState.itemLocations) {
+      storageState.itemLocations.values.count {
+        !it.stagingPath.isNullOrBlank() &&
+          (it.transferStatus == TransferStatus.STAGED || it.transferStatus == TransferStatus.TRANSFERRING)
+      }
+    }
+    Surface(
+      shape = RoundedCornerShape(12.dp),
+      color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("settings_hot_cache_section"),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "حجم النسخة المحلية السريعة",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "تُحفظ نسخ مؤقتة للفتح والتشغيل الفوري عند استخدام بطاقة SD أو مجلد خارجي • المستخدم: ${StoragePathSafety.formatBytesArabic(hotCacheUsageBytes)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+
+        if (pendingBackgroundCount > 0) {
+          Text(
+            text = "جاري نقل $pendingBackgroundCount ملف في الخلفية إلى موقع التخزين المختار — متاح للاستخدام الآن",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+
+        val hotCacheOptions = remember {
+          listOf(
+            Triple(ReaderPreferences.HOT_CACHE_512_MB, "512 م.ب", "hot_cache_size_512mb"),
+            Triple(ReaderPreferences.HOT_CACHE_1_GB, "1 ج.ب", "hot_cache_size_1gb"),
+            Triple(ReaderPreferences.HOT_CACHE_2_GB, "2 ج.ب", "hot_cache_size_2gb"),
+            Triple(ReaderPreferences.HOT_CACHE_4_GB, "4 ج.ب", "hot_cache_size_4gb"),
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          hotCacheOptions.forEach { (bytesVal, label, tag) ->
+            val selected = hotCacheMaxBytes == bytesVal
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer
+              } else {
+                MaterialTheme.colorScheme.surface
+              },
+              border = BorderStroke(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                },
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onSetHotCacheMaxBytes(bytesVal) }
+                .testTag(tag),
+            ) {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+              )
+            }
+          }
+        }
+
+        OutlinedButton(
+          onClick = { showClearHotCacheConfirm = true },
+          enabled = hotCacheUsageBytes > 0L,
+          modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("hot_cache_clear_button"),
+        ) {
+          Text("مسح النسخ المحلية")
+        }
+      }
+    }
+
     // Internal-only disclaimer for Adhan/Muezzin/Iqama/Updates (Condition 3)
     Row(
       modifier = Modifier
@@ -967,6 +1082,34 @@ fun StorageLocationSettingsSection(
           modifier = Modifier.testTag("migration_keep_sources_button"),
         ) {
           Text("الإبقاء عليها")
+        }
+      },
+    )
+  }
+
+  if (showClearHotCacheConfirm) {
+    AlertDialog(
+      onDismissRequest = { showClearHotCacheConfirm = false },
+      title = { Text("مسح النسخ المحلية السريعة") },
+      text = {
+        Text(
+          "سيتم مسح النسخ المؤقتة السريعة فقط لتحرير مساحة من الذاكرة الداخلية. لن تُحذف مصاحفك أو تلاواتك المحملة الأصلية.",
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showClearHotCacheConfirm = false
+            onClearLocalHotCache()
+          },
+          modifier = Modifier.testTag("hot_cache_clear_confirm_button"),
+        ) {
+          Text("مسح النسخ المحلية")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showClearHotCacheConfirm = false }) {
+          Text("إلغاء")
         }
       },
     )

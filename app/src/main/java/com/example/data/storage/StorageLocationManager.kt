@@ -139,6 +139,11 @@ data class StorageItemLocation(
   val target: StorageTarget,
   val relativePath: String,
   val safDocumentUri: String? = null,
+  val sizeBytes: Long = -1L,
+  val checksumSha256: String? = null,
+  val lastVerifiedAtMs: Long = 0L,
+  val stagingPath: String? = null,
+  val transferStatus: TransferStatus = TransferStatus.COMPLETED,
 ) {
   fun toJson(): JSONObject = JSONObject().apply {
     put("itemKey", itemKey)
@@ -148,6 +153,11 @@ data class StorageItemLocation(
     if (!safDocumentUri.isNullOrBlank()) {
       put("safDocumentUri", safDocumentUri)
     }
+    if (sizeBytes >= 0L) put("sizeBytes", sizeBytes)
+    if (!checksumSha256.isNullOrBlank()) put("checksumSha256", checksumSha256)
+    if (lastVerifiedAtMs > 0L) put("lastVerifiedAtMs", lastVerifiedAtMs)
+    if (!stagingPath.isNullOrBlank()) put("stagingPath", stagingPath)
+    if (transferStatus != TransferStatus.COMPLETED) put("transferStatus", transferStatus.key)
   }
 
   companion object {
@@ -163,6 +173,15 @@ data class StorageItemLocation(
         target = StorageTarget.fromJson(obj.optJSONObject("target")),
         relativePath = relativePath,
         safDocumentUri = obj.optString("safDocumentUri").takeIf { it.isNotBlank() },
+        sizeBytes = obj.optLong("sizeBytes", -1L),
+        checksumSha256 = obj.optString("checksumSha256").takeIf { it.isNotBlank() },
+        lastVerifiedAtMs = obj.optLong("lastVerifiedAtMs", 0L),
+        stagingPath = obj.optString("stagingPath").takeIf { it.isNotBlank() },
+        transferStatus = if (obj.has("transferStatus")) {
+          TransferStatus.fromKey(obj.optString("transferStatus"))
+        } else {
+          TransferStatus.COMPLETED
+        },
       )
     }
   }
@@ -423,6 +442,11 @@ class StorageLocationManager private constructor(context: Context) {
     target: StorageTarget,
     relativePath: String,
     safDocumentUri: String? = null,
+    sizeBytes: Long = -1L,
+    checksumSha256: String? = null,
+    lastVerifiedAtMs: Long = System.currentTimeMillis(),
+    stagingPath: String? = null,
+    transferStatus: TransferStatus = TransferStatus.COMPLETED,
   ) {
     val key = buildItemKey(category, itemId)
     val loc = StorageItemLocation(
@@ -431,6 +455,11 @@ class StorageLocationManager private constructor(context: Context) {
       target = target,
       relativePath = relativePath,
       safDocumentUri = safDocumentUri,
+      sizeBytes = sizeBytes,
+      checksumSha256 = checksumSha256,
+      lastVerifiedAtMs = lastVerifiedAtMs,
+      stagingPath = stagingPath,
+      transferStatus = transferStatus,
     )
     val updated = _state.value.itemLocations.toMutableMap().apply {
       put(key, loc)
@@ -440,6 +469,93 @@ class StorageLocationManager private constructor(context: Context) {
       rememberKnownSafTarget(target)
     }
     _state.update { it.copy(itemLocations = updated) }
+  }
+
+  @Synchronized
+  fun updateItemTransferState(
+    itemKey: String,
+    transferStatus: TransferStatus,
+    safDocumentUri: String? = null,
+    clearStagingPath: Boolean = false,
+    lastVerifiedAtMs: Long? = null,
+  ) {
+    val existing = _state.value.itemLocations[itemKey] ?: return
+    val updatedLoc = existing.copy(
+      transferStatus = transferStatus,
+      safDocumentUri = safDocumentUri ?: existing.safDocumentUri,
+      stagingPath = if (clearStagingPath) null else existing.stagingPath,
+      lastVerifiedAtMs = lastVerifiedAtMs ?: existing.lastVerifiedAtMs,
+    )
+    val updated = _state.value.itemLocations.toMutableMap().apply {
+      put(itemKey, updatedLoc)
+    }
+    persistItemLocations(updated)
+    _state.update { it.copy(itemLocations = updated) }
+  }
+
+  fun stagingRootDir(): File =
+    File(appContext.filesDir, "qabasat_staging").apply { mkdirs() }
+
+  fun stagingFileFor(category: StorageCategory, relativePath: String): File {
+    val cleanRel = relativePath.trimStart('/')
+    val f = File(File(stagingRootDir(), category.subDirName), cleanRel)
+    f.parentFile?.mkdirs()
+    return f
+  }
+
+  suspend fun fastLocalCopyFile(
+    sourceFile: File,
+    destFile: File,
+    expectedBytes: Long = sourceFile.length(),
+    isCanceled: () -> Boolean = { false },
+    onProgress: ((Long, Long) -> Unit)? = null,
+  ): Long = withContext(Dispatchers.IO) {
+    destFile.parentFile?.mkdirs()
+    val partFile = File(destFile.parentFile, "${destFile.name}.part")
+    if (partFile.exists()) partFile.delete()
+    var lastReportMs = 0L
+    var copied = 0L
+    try {
+      FileInputStream(sourceFile).channel.use { inCh ->
+        FileOutputStream(partFile).use { fos ->
+          fos.channel.use { outCh ->
+            val chunkBytes = 2L * 1024L * 1024L
+            while (copied < expectedBytes) {
+              if (isCanceled()) throw CancellationException("تم إلغاء النسخ")
+              coroutineContext.ensureActive()
+              val transferred = inCh.transferTo(copied, minOf(chunkBytes, expectedBytes - copied), outCh)
+              if (transferred <= 0L) break
+              copied += transferred
+              val now = System.currentTimeMillis()
+              if (onProgress != null && now - lastReportMs >= 250L) {
+                lastReportMs = now
+                onProgress(copied, expectedBytes)
+              }
+            }
+            outCh.force(false)
+          }
+          runCatching { fos.fd.sync() }
+        }
+      }
+      onProgress?.invoke(copied, expectedBytes)
+      if (copied != expectedBytes) {
+        partFile.delete()
+        throw IOException("اكتمل النسخ بشكل غير مكتمل")
+      }
+      if (destFile.exists()) destFile.delete()
+      if (!partFile.renameTo(destFile)) {
+        partFile.copyTo(destFile, overwrite = true)
+        partFile.delete()
+      }
+      if (destFile.length() != expectedBytes) {
+        destFile.delete()
+        throw IOException("تعذر التحقق من حجم الملف المنقول")
+      }
+      copied
+    } catch (e: Throwable) {
+      partFile.delete()
+      throw e
+    }
   }
 
   @Synchronized
@@ -866,6 +982,7 @@ class StorageLocationManager private constructor(context: Context) {
     relativePath: String,
     target: StorageTarget,
     mimeType: String = "application/octet-stream",
+    checksumSha256: String? = null,
     onProgress: ((Long, Long) -> Unit)? = null,
   ): Result<ResolvedStorageFile> = withContext(Dispatchers.IO) {
     runCatching {
@@ -878,40 +995,24 @@ class StorageLocationManager private constructor(context: Context) {
           val rootDir = localCategoryDirOrNull(target, category)
             ?: throw StorageUnavailableException("غير متاح – وصّل الذاكرة أو اختر المجلد من جديد")
           val destFile = File(rootDir, cleanRel)
-          destFile.parentFile?.mkdirs()
-          val partFile = File(destFile.parentFile, "${destFile.name}.part")
-          if (partFile.exists()) partFile.delete()
-
-          var copied = 0L
-          FileInputStream(sourceFile).use { input ->
-            FileOutputStream(partFile).use { output ->
-              val buf = ByteArray(16 * 1024)
-              while (true) {
-                coroutineContext.ensureActive()
-                val r = input.read(buf)
-                if (r <= 0) break
-                output.write(buf, 0, r)
-                copied += r
-                onProgress?.invoke(copied, expectedLen)
-              }
-              output.flush()
-              runCatching { output.fd.sync() }
-            }
-          }
-          if (copied != expectedLen) {
-            partFile.delete()
-            throw IOException("اكتمل النسخ بشكل غير مكتمل")
-          }
-          if (destFile.exists()) destFile.delete()
-          if (!partFile.renameTo(destFile)) {
-            partFile.copyTo(destFile, overwrite = true)
-            partFile.delete()
-          }
-          if (destFile.length() != expectedLen) {
-            destFile.delete()
-            throw IOException("تعذر التحقق من حجم الملف المنقول")
-          }
-          recordItemLocation(category, itemId, target, cleanRel, null)
+          fastLocalCopyFile(
+            sourceFile = sourceFile,
+            destFile = destFile,
+            expectedBytes = expectedLen,
+            onProgress = onProgress,
+          )
+          recordItemLocation(
+            category = category,
+            itemId = itemId,
+            target = target,
+            relativePath = cleanRel,
+            safDocumentUri = null,
+            sizeBytes = expectedLen,
+            checksumSha256 = checksumSha256,
+            lastVerifiedAtMs = System.currentTimeMillis(),
+            stagingPath = null,
+            transferStatus = TransferStatus.COMPLETED,
+          )
           ResolvedStorageFile.LocalFile(destFile, target)
         }
 
@@ -926,7 +1027,18 @@ class StorageLocationManager private constructor(context: Context) {
             inputProvider = { FileInputStream(sourceFile) },
             onProgress = onProgress,
           )
-          recordItemLocation(category, itemId, target, cleanRel, docUri.toString())
+          recordItemLocation(
+            category = category,
+            itemId = itemId,
+            target = target,
+            relativePath = cleanRel,
+            safDocumentUri = docUri.toString(),
+            sizeBytes = expectedLen,
+            checksumSha256 = checksumSha256,
+            lastVerifiedAtMs = System.currentTimeMillis(),
+            stagingPath = null,
+            transferStatus = TransferStatus.COMPLETED,
+          )
           ResolvedStorageFile.SafUri(
             uri = docUri,
             target = target,
@@ -1059,7 +1171,7 @@ class StorageLocationManager private constructor(context: Context) {
       withTimeout(SAF_IO_TIMEOUT_MS * 10L) {
         appContext.contentResolver.openInputStream(safUri)?.use { input ->
           FileOutputStream(part).use { output ->
-            val buf = ByteArray(32 * 1024)
+            val buf = ByteArray(512 * 1024)
             while (true) {
               coroutineContext.ensureActive()
               val r = input.read(buf)
@@ -1283,17 +1395,22 @@ class StorageLocationManager private constructor(context: Context) {
           else -> "application/json"
         }
 
+        var lastMigUiUpdateMs = 0L
         val destResult = copyAndVerifyMigrationItem(
           item = item,
           destinationTarget = destinationTarget,
           mimeType = mime,
           onProgress = { itemCopied ->
-            _state.update {
-              it.copy(
-                migration = it.migration.copy(
-                  copiedBytes = (runningBytes + itemCopied).coerceAtMost(totalBytes),
-                ),
-              )
+            val now = System.currentTimeMillis()
+            if (now - lastMigUiUpdateMs >= 250L) {
+              lastMigUiUpdateMs = now
+              _state.update {
+                it.copy(
+                  migration = it.migration.copy(
+                    copiedBytes = (runningBytes + itemCopied).coerceAtMost(totalBytes),
+                  ),
+                )
+              }
             }
           },
         )
@@ -1542,24 +1659,55 @@ class StorageLocationManager private constructor(context: Context) {
         val part = File(destFile.parentFile, "${destFile.name}.migpart")
         if (part.exists()) part.delete()
 
+        val localSource = item.sourceFile
         var copied = 0L
+        var lastReportMs = 0L
         try {
-          inputOpener().use { inp ->
-            FileOutputStream(part).use { out ->
-              val buf = ByteArray(16 * 1024)
-              while (true) {
-                if (migrationCancelRequested) throw CancellationException("تم إلغاء النقل")
-                coroutineContext.ensureActive()
-                val r = inp.read(buf)
-                if (r <= 0) break
-                out.write(buf, 0, r)
-                copied += r
-                onProgress(copied)
+          if (localSource != null) {
+            FileInputStream(localSource).channel.use { inCh ->
+              FileOutputStream(part).use { fos ->
+                fos.channel.use { outCh ->
+                  val chunkBytes = 2L * 1024L * 1024L
+                  while (copied < expectedSize) {
+                    if (migrationCancelRequested) throw CancellationException("تم إلغاء النقل")
+                    coroutineContext.ensureActive()
+                    val transferred = inCh.transferTo(copied, minOf(chunkBytes, expectedSize - copied), outCh)
+                    if (transferred <= 0L) break
+                    copied += transferred
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportMs >= 250L) {
+                      lastReportMs = now
+                      onProgress(copied)
+                    }
+                  }
+                  outCh.force(false)
+                }
+                runCatching { fos.fd.sync() }
               }
-              out.flush()
-              runCatching { out.fd.sync() }
+            }
+          } else {
+            inputOpener().use { inp ->
+              FileOutputStream(part).use { out ->
+                val buf = ByteArray(512 * 1024)
+                while (true) {
+                  if (migrationCancelRequested) throw CancellationException("تم إلغاء النقل")
+                  coroutineContext.ensureActive()
+                  val r = inp.read(buf)
+                  if (r <= 0) break
+                  out.write(buf, 0, r)
+                  copied += r
+                  val now = System.currentTimeMillis()
+                  if (now - lastReportMs >= 250L) {
+                    lastReportMs = now
+                    onProgress(copied)
+                  }
+                }
+                out.flush()
+                runCatching { out.fd.sync() }
+              }
             }
           }
+          onProgress(copied)
         } catch (e: Throwable) {
           part.delete()
           throw e
@@ -1886,22 +2034,28 @@ class StorageLocationManager private constructor(context: Context) {
       ?: throw StorageUnavailableException("تعذر إنشاء الملف في المجلد المختار")
 
     var copied = 0L
+    var lastReportMs = 0L
     try {
       inputProvider().use { inp ->
         (cr.openOutputStream(tmpUri, "wt")
           ?: throw StorageUnavailableException("تعذر الكتابة إلى المجلد المختار")).use { out ->
-          val buf = ByteArray(16 * 1024)
+          val buf = ByteArray(512 * 1024)
           while (true) {
             coroutineContext.ensureActive()
             val r = inp.read(buf)
             if (r <= 0) break
             out.write(buf, 0, r)
             copied += r
-            onProgress?.invoke(copied, expectedBytes)
+            val now = System.currentTimeMillis()
+            if (onProgress != null && now - lastReportMs >= 250L) {
+              lastReportMs = now
+              onProgress.invoke(copied, expectedBytes)
+            }
           }
           out.flush()
         }
       }
+      onProgress?.invoke(copied, expectedBytes)
       if (expectedBytes > 0L && copied != expectedBytes) {
         throw IOException("حجم الملف المنقول غير مكتمل")
       }
@@ -1923,7 +2077,7 @@ class StorageLocationManager private constructor(context: Context) {
       inputProvider().use { inp ->
         (cr.openOutputStream(directUri, "wt")
           ?: throw StorageUnavailableException("تعذر الكتابة إلى المجلد المختار")).use { out ->
-          val buf = ByteArray(16 * 1024)
+          val buf = ByteArray(512 * 1024)
           while (true) {
             coroutineContext.ensureActive()
             val r = inp.read(buf)

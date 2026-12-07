@@ -28,12 +28,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
@@ -67,17 +70,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.audio.AudioRepository
+import com.example.data.audio.Mp3QuranRiwayaInfo
 import com.example.data.audio.RecitationRange
 import com.example.data.audio.ReciterMatchStatus
 import com.example.data.audio.ReciterMoshafStyle
+import com.example.data.audio.ReciterStorageSummary
 import com.example.data.audio.VerifiedReciter
 import com.example.data.quran.SurahMeta
 import com.example.ui.theme.AmiriFontFamily
+import com.example.viewmodel.OtherRiwayaChooserUiState
 
 enum class AudioPickerSheetMode {
   RECITERS_ONLY,
@@ -108,11 +115,18 @@ fun ReciterPickerSheet(
     onSelectReciter(r.withSelectedStyle(s))
   },
   onOpenReciterDownloads: ((VerifiedReciter) -> Unit)? = null,
+  reciterSummaries: Map<String, ReciterStorageSummary> = emptyMap(),
+  isListeningOtherRiwaya: Boolean = false,
+  activeOtherRiwayaName: String? = null,
+  mushafHasOwnReciters: Boolean = true,
+  onOpenOtherRiwaya: (() -> Unit)? = null,
+  onReturnToMushafReciter: (() -> Unit)? = null,
 ) {
   BackHandler(onBack = onDismiss)
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var showAllCatalog by remember { mutableStateOf(false) }
   var searchQuery by remember { mutableStateOf("") }
+  val timingSupported = activeReciter == null || !activeReciter.isPdfModeReciter || activeReciter.hasAyahTiming
 
   val surahsById = remember(surahs) { surahs.associateBy { it.id } }
   var startSurahId by remember(activeRange, currentSurahId) {
@@ -203,27 +217,92 @@ fun ReciterPickerSheet(
       }
       Spacer(Modifier.height(8.dp))
 
-      if (mode != AudioPickerSheetMode.AYAH_RANGE_ONLY) {
-        OutlinedTextField(
-          value = searchQuery,
-          onValueChange = { searchQuery = it },
-          placeholder = { Text("ابحث عن قارئ...") },
-          leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-          trailingIcon = if (searchQuery.isNotEmpty()) {
-            {
-              IconButton(onClick = { searchQuery = "" }) {
-                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
-              }
-            }
-          } else {
-            null
-          },
-          singleLine = true,
+      if (isListeningOtherRiwaya && activeReciter != null && mode != AudioPickerSheetMode.AYAH_RANGE_ONLY) {
+        val riwayaLabel = activeOtherRiwayaName?.takeIf { it.isNotBlank() }
+          ?: activeReciter.riwayaName.ifBlank { "حفص عن عاصم" }
+        Surface(
           shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
           modifier = Modifier
             .fillMaxWidth()
-            .testTag("reciters_search_input"),
-        )
+            .testTag("other_riwaya_active_banner"),
+        ) {
+          Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = "تستمع بقراءة: $riwayaLabel – ${activeReciter.displayName}",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              if (onOpenOtherRiwaya != null) {
+                OutlinedButton(
+                  onClick = onOpenOtherRiwaya,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.testTag("change_other_riwaya_button"),
+                ) {
+                  Text("قراءة أخرى", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              if (mushafHasOwnReciters && onReturnToMushafReciter != null) {
+                Button(
+                  onClick = onReturnToMushafReciter,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.testTag("return_to_mushaf_reciter_button"),
+                ) {
+                  Text("العودة لقارئ المصحف", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+      }
+
+      if (mode != AudioPickerSheetMode.AYAH_RANGE_ONLY) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("ابحث عن قارئ...") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+              {
+                IconButton(onClick = { searchQuery = "" }) {
+                  Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                }
+              }
+            } else {
+              null
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("reciters_search_input"),
+          )
+          if (mushafHasOwnReciters && !isListeningOtherRiwaya && onOpenOtherRiwaya != null) {
+            OutlinedButton(
+              onClick = onOpenOtherRiwaya,
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("open_other_riwaya_entry_button"),
+            ) {
+              Text("قراءة أخرى", maxLines = 1)
+            }
+          }
+        }
         Spacer(Modifier.height(8.dp))
       }
 
@@ -265,6 +344,7 @@ fun ReciterPickerSheet(
             ayahText = startAyahText,
             maxAyah = startMaxAyah,
             ayahInputTag = "range_start_ayah_input",
+            enabled = timingSupported,
             onOpenSurahPicker = { pickingStartSurah = true },
             onOpenAyahGrid = { pickingStartAyah = true },
             onAyahTextChange = { startAyahText = it },
@@ -288,6 +368,7 @@ fun ReciterPickerSheet(
             ayahText = endAyahText,
             maxAyah = endMaxAyah,
             ayahInputTag = "range_end_ayah_input",
+            enabled = timingSupported,
             onOpenSurahPicker = { pickingEndSurah = true },
             onOpenAyahGrid = { pickingEndAyah = true },
             onAyahTextChange = { endAyahText = it },
@@ -320,7 +401,8 @@ fun ReciterPickerSheet(
               Spacer(Modifier.width(6.dp))
               Switch(
                 checked = loopRange,
-                onCheckedChange = { loopRange = it },
+                onCheckedChange = { if (timingSupported) loopRange = it },
+                enabled = timingSupported,
                 modifier = Modifier.testTag("range_loop_switch"),
               )
             }
@@ -338,6 +420,7 @@ fun ReciterPickerSheet(
                 onPlayFromAyah(startSurahId, sAyah)
                 onDismiss()
               },
+              enabled = timingSupported,
               modifier = Modifier
                 .weight(1f)
                 .testTag("play_from_start_ayah_button"),
@@ -359,6 +442,7 @@ fun ReciterPickerSheet(
                 )
                 onDismiss()
               },
+              enabled = timingSupported,
               modifier = Modifier
                 .weight(1.1f)
                 .testTag("play_selected_range_button"),
@@ -444,7 +528,7 @@ fun ReciterPickerSheet(
             ) {
               Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 Text(
                   text = if (searchQuery.isNotBlank()) {
@@ -459,6 +543,15 @@ fun ReciterPickerSheet(
                 if (searchQuery.isNotBlank()) {
                   TextButton(onClick = { searchQuery = "" }) {
                     Text("مسح البحث")
+                  }
+                } else if (onOpenOtherRiwaya != null) {
+                  Button(
+                    onClick = onOpenOtherRiwaya,
+                    modifier = Modifier.testTag("listen_other_riwaya_empty_button"),
+                  ) {
+                    Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("الاستماع بقراءة أخرى")
                   }
                 }
               }
@@ -475,142 +568,14 @@ fun ReciterPickerSheet(
                   activeReciter.reciterId == reciter.reciterId &&
                   activeReciter.riwayaId == reciter.riwayaId &&
                   reciter.isPlayable
-                val enabled = reciter.isPlayable
-                val isUntimedPdf = reciter.isPdfModeReciter && !reciter.hasAyahTiming
-                Column(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (enabled) 1f else 0.52f)
-                    .clickable(enabled = enabled) {
-                      onSelectReciter(reciter)
-                    }
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-                    .testTag("reciter_row_${reciter.orderIndex}"),
-                ) {
-                  Row(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .heightIn(min = 42.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                  ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                        text = reciter.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      if (isUntimedPdf) {
-                        val subMeta = buildString {
-                          if (reciter.riwayaName.isNotBlank()) append("${reciter.riwayaName} • ")
-                          append("${reciter.availableSurahs.size} سورة")
-                        }
-                        Text(
-                          text = subMeta,
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                          text = "تلاوة سورة كاملة (بدون تحديد آيات)",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.secondary,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      } else {
-                        Text(
-                          text = reciter.statusNote,
-                          style = MaterialTheme.typography.labelSmall,
-                          color = if (reciter.status == ReciterMatchStatus.VERIFIED) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                          } else {
-                            MaterialTheme.colorScheme.error
-                          },
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      }
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    if (enabled && onOpenReciterDownloads != null) {
-                      IconButton(
-                        onClick = { onOpenReciterDownloads(reciter) },
-                        modifier = Modifier
-                          .minimumInteractiveComponentSize()
-                          .testTag("reciter_picker_download_${reciter.orderIndex}"),
-                      ) {
-                        Icon(
-                          imageVector = Icons.Filled.Download,
-                          contentDescription = "تحميل سور ${reciter.displayName}",
-                          tint = MaterialTheme.colorScheme.primary,
-                          modifier = Modifier.size(20.dp),
-                        )
-                      }
-                    }
-
-                    if (isSelected) {
-                      Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                      ) {
-                        Icon(
-                          imageVector = Icons.Filled.Check,
-                          contentDescription = "القارئ المختار",
-                          tint = MaterialTheme.colorScheme.primary,
-                          modifier = Modifier
-                            .padding(5.dp)
-                            .size(16.dp),
-                        )
-                      }
-                    } else if (!enabled) {
-                      Icon(
-                        imageVector = Icons.Filled.ErrorOutline,
-                        contentDescription = "غير متاح",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                      )
-                    }
-                  }
-
-                  val stylesToShow = reciter.availableStyles.filter { it.moshafName.isNotBlank() }
-                  if (enabled && stylesToShow.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.spacedBy(6.dp),
-                      verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                      stylesToShow.forEach { style ->
-                        val isStyleSelected = reciter.moshafId == style.moshafId
-                        FilterChip(
-                          selected = isStyleSelected,
-                          onClick = {
-                            if (stylesToShow.size > 1) {
-                              onSelectReciterStyle(reciter, style)
-                            } else {
-                              onSelectReciter(reciter)
-                            }
-                          },
-                          label = {
-                            Text(
-                              text = style.moshafName,
-                              style = MaterialTheme.typography.labelSmall,
-                              maxLines = 1,
-                              overflow = TextOverflow.Ellipsis,
-                            )
-                          },
-                          modifier = Modifier.testTag("reciter_style_${reciter.reciterId}_${style.moshafId}"),
-                        )
-                      }
-                    }
-                  }
-                }
+                ReciterPickerRow(
+                  reciter = reciter,
+                  isSelected = isSelected,
+                  downloadedSurahsCount = reciterSummaries[reciter.key]?.downloadedCount ?: 0,
+                  onSelectReciter = onSelectReciter,
+                  onSelectReciterStyle = onSelectReciterStyle,
+                  onOpenReciterDownloads = onOpenReciterDownloads,
+                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
               }
             }
@@ -682,6 +647,508 @@ fun ReciterPickerSheet(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReciterPickerRow(
+  reciter: VerifiedReciter,
+  isSelected: Boolean,
+  downloadedSurahsCount: Int,
+  onSelectReciter: (VerifiedReciter) -> Unit,
+  onSelectReciterStyle: (VerifiedReciter, ReciterMoshafStyle) -> Unit,
+  onOpenReciterDownloads: ((VerifiedReciter) -> Unit)? = null,
+) {
+  val enabled = reciter.isPlayable
+  val isUntimedPdf = reciter.isPdfModeReciter && !reciter.hasAyahTiming
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .alpha(if (enabled) 1f else 0.52f)
+      .clickable(enabled = enabled) {
+        onSelectReciter(reciter)
+      }
+      .padding(horizontal = 8.dp, vertical = 8.dp)
+      .testTag("reciter_row_${reciter.orderIndex}"),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 42.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = reciter.displayName,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (downloadedSurahsCount > 0) {
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.OfflinePin,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = "$downloadedSurahsCount سورة",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+            }
+          }
+        }
+        if (isUntimedPdf) {
+          val subMeta = buildString {
+            if (reciter.riwayaName.isNotBlank()) append("${reciter.riwayaName} • ")
+            append("${reciter.availableSurahs.size} سورة")
+          }
+          Text(
+            text = subMeta,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = "تلاوة سورة كاملة (بدون تحديد آيات)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        } else {
+          Text(
+            text = reciter.statusNote,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (reciter.status == ReciterMatchStatus.VERIFIED) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.error
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      Spacer(Modifier.width(8.dp))
+
+      if (enabled && onOpenReciterDownloads != null) {
+        IconButton(
+          onClick = { onOpenReciterDownloads(reciter) },
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("reciter_picker_download_${reciter.orderIndex}"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Download,
+            contentDescription = "تحميل سور ${reciter.displayName}",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      }
+
+      if (isSelected) {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = "القارئ المختار",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+              .padding(5.dp)
+              .size(16.dp),
+          )
+        }
+      } else if (!enabled) {
+        Icon(
+          imageVector = Icons.Filled.ErrorOutline,
+          contentDescription = "غير متاح",
+          tint = MaterialTheme.colorScheme.error,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+
+    val stylesToShow = reciter.availableStyles.filter { it.moshafName.isNotBlank() }
+    if (enabled && stylesToShow.isNotEmpty()) {
+      Spacer(Modifier.height(4.dp))
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        stylesToShow.forEach { style ->
+          val isStyleSelected = reciter.moshafId == style.moshafId
+          FilterChip(
+            selected = isStyleSelected,
+            onClick = {
+              if (stylesToShow.size > 1) {
+                onSelectReciterStyle(reciter, style)
+              } else {
+                onSelectReciter(reciter)
+              }
+            },
+            label = {
+              Text(
+                text = style.moshafName,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            modifier = Modifier.testTag("reciter_style_${reciter.reciterId}_${style.moshafId}"),
+          )
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OtherRiwayaChooserSheet(
+  state: OtherRiwayaChooserUiState,
+  activeReciter: VerifiedReciter?,
+  reciterSummaries: Map<String, ReciterStorageSummary>,
+  onRetryRiwayat: () -> Unit,
+  onSelectRiwaya: (Mp3QuranRiwayaInfo) -> Unit,
+  onRetryReciters: () -> Unit,
+  onBackToRiwayat: () -> Unit,
+  onSelectReciter: (VerifiedReciter) -> Unit,
+  onSelectReciterStyle: (VerifiedReciter, ReciterMoshafStyle) -> Unit,
+  onOpenReciterDownloads: (VerifiedReciter) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val selectedRiwaya = state.selectedRiwaya
+  BackHandler {
+    if (selectedRiwaya != null) {
+      onBackToRiwayat()
+    } else {
+      onDismiss()
+    }
+  }
+
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var riwayaQuery by remember { mutableStateOf("") }
+  var reciterQuery by remember(selectedRiwaya?.id) { mutableStateOf("") }
+
+  val filteredRiwayat = remember(state.availableRiwayat, riwayaQuery) {
+    if (riwayaQuery.isBlank()) {
+      state.availableRiwayat
+    } else {
+      state.availableRiwayat.filter { AudioRepository.matchesReciterSearchQuery(it.name, riwayaQuery) }
+    }
+  }
+
+  val filteredReciters = remember(state.reciters, reciterQuery) {
+    if (reciterQuery.isBlank()) {
+      state.reciters
+    } else {
+      state.reciters.filter { AudioRepository.matchesReciterSearchQuery(it.displayName, reciterQuery) }
+    }
+  }
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .fillMaxHeight(0.9f)
+        .padding(horizontal = 16.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          if (selectedRiwaya != null) {
+            IconButton(
+              onClick = onBackToRiwayat,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("other_riwaya_back_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "رجوع للروايات",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = if (selectedRiwaya == null) {
+                "الاستماع بقراءة أخرى"
+              } else {
+                selectedRiwaya.name
+              },
+              style = MaterialTheme.typography.titleLarge,
+              color = MaterialTheme.colorScheme.primary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = if (selectedRiwaya == null) {
+                "اختر الرواية أولاً دون تغيير المصحف المفتوح"
+              } else {
+                "اختر القارئ من رواية ${selectedRiwaya.name}"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        IconButton(onClick = onDismiss) {
+          Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+        }
+      }
+
+      Spacer(Modifier.height(8.dp))
+
+      if (selectedRiwaya == null) {
+        OutlinedTextField(
+          value = riwayaQuery,
+          onValueChange = { riwayaQuery = it },
+          placeholder = { Text("ابحث عن رواية...") },
+          leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+          trailingIcon = if (riwayaQuery.isNotEmpty()) {
+            {
+              IconButton(onClick = { riwayaQuery = "" }) {
+                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+              }
+            }
+          } else {
+            null
+          },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("other_riwaya_search_input"),
+        )
+        Spacer(Modifier.height(8.dp))
+
+        when {
+          state.riwayatLoading -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+          }
+
+          state.riwayatError != null -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Text(
+                  text = state.riwayatError,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.error,
+                  textAlign = TextAlign.Center,
+                )
+                OutlinedButton(onClick = onRetryRiwayat) {
+                  Text("إعادة المحاولة")
+                }
+              }
+            }
+          }
+
+          filteredRiwayat.isEmpty() -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (riwayaQuery.isNotBlank()) "لا توجد روايات مطابقة للبحث" else "لا توجد روايات متاحة حاليًا",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          else -> {
+            LazyColumn(
+              modifier = Modifier.weight(1f),
+              contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+              items(filteredRiwayat, key = { it.id }) { item ->
+                val isCurrentRiwaya = activeReciter?.riwayaId == item.id
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectRiwaya(item) }
+                    .padding(horizontal = 10.dp, vertical = 14.dp)
+                    .testTag("other_riwaya_item_${item.id}"),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isCurrentRiwaya) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isCurrentRiwaya) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                  )
+                  if (isCurrentRiwaya) {
+                    Icon(
+                      imageVector = Icons.Filled.Check,
+                      contentDescription = "الرواية الحالية",
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+              }
+            }
+          }
+        }
+      } else {
+        OutlinedTextField(
+          value = reciterQuery,
+          onValueChange = { reciterQuery = it },
+          placeholder = { Text("ابحث عن قارئ...") },
+          leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+          trailingIcon = if (reciterQuery.isNotEmpty()) {
+            {
+              IconButton(onClick = { reciterQuery = "" }) {
+                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+              }
+            }
+          } else {
+            null
+          },
+          singleLine = true,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("other_riwaya_reciter_search_input"),
+        )
+        Spacer(Modifier.height(8.dp))
+
+        when {
+          state.recitersLoading -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+          }
+
+          state.recitersError != null -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Text(
+                  text = state.recitersError,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.error,
+                  textAlign = TextAlign.Center,
+                )
+                OutlinedButton(onClick = onRetryReciters) {
+                  Text("إعادة المحاولة")
+                }
+              }
+            }
+          }
+
+          filteredReciters.isEmpty() -> {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (reciterQuery.isNotBlank()) "لا توجد نتائج مطابقة" else "لا يوجد قراء لهذه الرواية",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          else -> {
+            LazyColumn(
+              modifier = Modifier.weight(1f),
+              contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+              items(filteredReciters, key = { "${it.orderIndex}_${it.reciterId ?: it.key}" }) { reciter ->
+                val isSelected = activeReciter?.reciterId != null &&
+                  activeReciter.reciterId == reciter.reciterId &&
+                  activeReciter.riwayaId == reciter.riwayaId &&
+                  reciter.isPlayable
+                ReciterPickerRow(
+                  reciter = reciter,
+                  isSelected = isSelected,
+                  downloadedSurahsCount = reciterSummaries[reciter.key]?.downloadedCount ?: 0,
+                  onSelectReciter = onSelectReciter,
+                  onSelectReciterStyle = onSelectReciterStyle,
+                  onOpenReciterDownloads = onOpenReciterDownloads,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 @Composable
 internal fun RangeEndpointRow(
   label: String,
@@ -690,6 +1157,7 @@ internal fun RangeEndpointRow(
   ayahText: String,
   maxAyah: Int,
   ayahInputTag: String,
+  enabled: Boolean = true,
   onOpenSurahPicker: () -> Unit,
   onOpenAyahGrid: () -> Unit,
   onAyahTextChange: (String) -> Unit,
@@ -711,6 +1179,7 @@ internal fun RangeEndpointRow(
 
       OutlinedButton(
         onClick = onOpenSurahPicker,
+        enabled = enabled,
         shape = RoundedCornerShape(10.dp),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         modifier = Modifier.weight(1.25f),
@@ -737,7 +1206,7 @@ internal fun RangeEndpointRow(
           horizontalArrangement = Arrangement.SpaceBetween,
           modifier = Modifier.padding(horizontal = 2.dp),
         ) {
-          IconButton(onClick = onDecrementAyah, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onDecrementAyah, enabled = enabled, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Filled.Remove, contentDescription = "إنقاص رقم الآية", modifier = Modifier.size(16.dp))
           }
           Text(
@@ -746,10 +1215,10 @@ internal fun RangeEndpointRow(
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
               .clip(RoundedCornerShape(6.dp))
-              .clickable(onClick = onOpenAyahGrid)
+              .clickable(enabled = enabled, onClick = onOpenAyahGrid)
               .padding(horizontal = 6.dp, vertical = 6.dp),
           )
-          IconButton(onClick = onIncrementAyah, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onIncrementAyah, enabled = enabled, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Filled.Add, contentDescription = "زيادة رقم الآية", modifier = Modifier.size(16.dp))
           }
         }
@@ -767,6 +1236,7 @@ internal fun RangeEndpointRow(
       OutlinedTextField(
         value = ayahText,
         onValueChange = { v -> onAyahTextChange(v.filter { it.isDigit() }) },
+        enabled = enabled,
         label = { Text("أو اكتب رقم الآية (١-$maxAyah)") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -774,7 +1244,7 @@ internal fun RangeEndpointRow(
           .weight(1f)
           .testTag(ayahInputTag),
       )
-      TextButton(onClick = onOpenAyahGrid) {
+      TextButton(onClick = onOpenAyahGrid, enabled = enabled) {
         Text("قائمة الآيات")
       }
     }

@@ -6,12 +6,18 @@ import androidx.compose.runtime.Immutable
 import com.example.data.integrity.Sha256Integrity
 import com.example.data.quran.QuranApiClient
 import com.example.data.storage.InsufficientStorageSpaceException
+import com.example.data.storage.LocalHotCacheManager
 import com.example.data.storage.ResolvedStorageFile
+import com.example.data.storage.SegmentedDownloadEngine
+import com.example.data.storage.SegmentedHttpStatusException
+import com.example.data.storage.StagingTransferStateMachine
 import com.example.data.storage.StorageCategory
 import com.example.data.storage.StorageLocationManager
+import com.example.data.storage.StorageStagingTransferWorker
 import com.example.data.storage.StorageTarget
 import com.example.data.storage.StorageTargetKind
 import com.example.data.storage.StorageUnavailableException
+import com.example.data.storage.TransferStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -21,9 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -46,12 +50,15 @@ class AudioCacheManager(
 ) {
   private val appContext = context.applicationContext
   private val audioRoot = File(appContext.filesDir, "audio_cache").apply { mkdirs() }
+  private val hotCacheManager = LocalHotCacheManager.getInstance(appContext)
 
   private val downloadClient: OkHttpClient = QuranApiClient.okHttpClient.newBuilder()
     .connectTimeout(25, TimeUnit.SECONDS)
     .readTimeout(45, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
+
+  private val segmentedEngine = SegmentedDownloadEngine(downloadClient)
 
   private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
   val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
@@ -127,20 +134,16 @@ class AudioCacheManager(
 
   fun isSurahCachedQuick(reciterKey: String, surahId: Int): Boolean {
     val key = cacheKey(reciterKey, surahId)
-    val file = File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3")
-    if (file.exists() && file.length() > 1024L) return true
-    if (storageManager != null) {
-      val sdDirs = storageManager.detectRemovableSdVolumes()
-      for (vol in sdDirs) {
-        val sdFile = File(File(File(vol.rootDirPath, StorageCategory.RECITERS.subDirName), reciterKey), "${padSurahId(surahId)}.mp3")
-        if (sdFile.exists() && sdFile.length() > 1024L) return true
-      }
-      val itemKey = StorageLocationManager.buildItemKey(StorageCategory.RECITERS, key)
-      val loc = storageManager.state.value.itemLocations[itemKey]
-      val unavailable = storageManager.state.value.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty()
-      if (loc != null && !unavailable.contains(itemKey) && _downloadedKeys.value.contains(key)) {
+    if (_downloadedKeys.value.contains(key)) return true
+    if (hotCacheManager.hasValidCachedEntryFast(StorageCategory.RECITERS, key)) return true
+    val itemKey = StorageLocationManager.buildItemKey(StorageCategory.RECITERS, key)
+    val loc = storageManager?.state?.value?.itemLocations?.get(itemKey)
+    if (loc != null) {
+      if (!loc.stagingPath.isNullOrBlank() && StagingTransferStateMachine.isUsableLocally(loc.transferStatus)) {
         return true
       }
+      val unavailable = storageManager.state.value.unavailableItemsByCategory[StorageCategory.RECITERS].orEmpty()
+      if (!unavailable.contains(itemKey)) return true
     }
     return false
   }
@@ -194,6 +197,25 @@ class AudioCacheManager(
     val mgr = storageManager
     if (mgr != null) {
       val st = mgr.state.value
+      // Include locally staged external items awaiting background transfer
+      for (loc in st.itemLocations.values) {
+        if (loc.category != StorageCategory.RECITERS) continue
+        val sp = loc.stagingPath ?: continue
+        if (!StagingTransferStateMachine.isUsableLocally(loc.transferStatus)) continue
+        val stagedFile = File(sp)
+        if (!stagedFile.exists() || stagedFile.length() <= 1024L) continue
+        val rKey = loc.relativePath.substringBefore('/')
+        val surah = loc.relativePath.substringAfterLast('/').removeSuffix(".mp3").toIntOrNull() ?: continue
+        if (rKey.isNotBlank() && surah in 1..114) {
+          val key = cacheKey(rKey, surah)
+          val surahs = surahsByReciter.getOrPut(rKey) { mutableSetOf() }
+          if (keys.add(key)) {
+            surahs.add(surah)
+            bytesByReciter[rKey] = (bytesByReciter[rKey] ?: 0L) + stagedFile.length()
+          }
+        }
+      }
+
       val safTargets = buildList {
         val eff = st.effectiveTarget(StorageCategory.RECITERS)
         if (eff.kind == StorageTargetKind.SAF_TREE) add(eff)
@@ -309,6 +331,26 @@ class AudioCacheManager(
         return@withContext ResolvedStorageFile.LocalFile(internalFile, StorageTarget.INTERNAL_DEFAULT)
       }
 
+      // Check fast internal hot cache & active staging copy before hitting slower SD/SAF storage
+      hotCacheManager.getValidCachedFile(
+        category = StorageCategory.RECITERS,
+        itemId = key,
+        validator = { it.exists() && it.length() > 1024L },
+      )?.let { cachedFile ->
+        return@withContext ResolvedStorageFile.LocalFile(cachedFile, StorageTarget.INTERNAL_DEFAULT)
+      }
+
+      val tracked = storageManager?.state?.value
+        ?.itemLocations
+        ?.get(StorageLocationManager.buildItemKey(StorageCategory.RECITERS, key))
+      val stagedPath = tracked?.stagingPath
+      if (!stagedPath.isNullOrBlank()) {
+        val stagedFile = File(stagedPath)
+        if (stagedFile.exists() && stagedFile.length() > 1024L) {
+          return@withContext ResolvedStorageFile.LocalFile(stagedFile, StorageTarget.INTERNAL_DEFAULT)
+        }
+      }
+
       if (storageManager != null) {
         val resolved = storageManager.findExistingItem(
           category = StorageCategory.RECITERS,
@@ -317,7 +359,35 @@ class AudioCacheManager(
           validator = { f -> validateLocalPair(f) },
           safValidator = { _, size -> size > 1024L },
         )
-        if (resolved != null) return@withContext resolved
+        when (resolved) {
+          is ResolvedStorageFile.LocalFile -> {
+            // If external SD file, warm into hot cache so ExoPlayer reads from fast internal storage
+            val fastFile = if (resolved.target.kind != StorageTargetKind.INTERNAL) {
+              hotCacheManager.putOrTouchFromLocalFile(
+                category = StorageCategory.RECITERS,
+                itemId = key,
+                sourceFile = resolved.file,
+              ).getOrNull() ?: resolved.file
+            } else {
+              resolved.file
+            }
+            return@withContext ResolvedStorageFile.LocalFile(fastFile, StorageTarget.INTERNAL_DEFAULT)
+          }
+          is ResolvedStorageFile.SafUri -> {
+            val fastFile = hotCacheManager.materializeSafUri(
+              category = StorageCategory.RECITERS,
+              itemId = key,
+              safUri = resolved.uri,
+              expectedSizeBytes = resolved.sizeBytes,
+              requirePdfHeader = false,
+            ).getOrNull()
+            if (fastFile != null) {
+              return@withContext ResolvedStorageFile.LocalFile(fastFile, StorageTarget.INTERNAL_DEFAULT)
+            }
+            return@withContext resolved
+          }
+          null -> Unit
+        }
       }
       null
     }
@@ -365,187 +435,125 @@ class AudioCacheManager(
 
     try {
       val dest = audioFile(reciterKey, surahId)
-      val tmp = tempAudioFile(reciterKey, surahId)
-      val existingTmpLen = if (tmp.exists() && tmp.isFile) tmp.length() else 0L
+      val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
+      val stagingFile = storageManager?.stagingFileFor(StorageCategory.RECITERS, relPath)
+        ?: File(File(appContext.filesDir, "qabasat_staging/audio_cache"), relPath).apply { parentFile?.mkdirs() }
 
-      val reqBuilder = Request.Builder().url(url)
-      if (existingTmpLen > 0L) {
-        reqBuilder.header("Range", "bytes=$existingTmpLen-")
+      val legacyTmp = tempAudioFile(reciterKey, surahId)
+      if (legacyTmp.exists() && legacyTmp.isFile && legacyTmp.length() > 0L) {
+        val stagingPart = File(stagingFile.parentFile, "${stagingFile.name}.part")
+        if (!stagingPart.exists() || legacyTmp.length() > stagingPart.length()) {
+          stagingPart.parentFile?.mkdirs()
+          if (stagingPart.exists()) stagingPart.delete()
+          if (!legacyTmp.renameTo(stagingPart)) {
+            legacyTmp.copyTo(stagingPart, overwrite = true)
+            legacyTmp.delete()
+          }
+        } else {
+          legacyTmp.delete()
+        }
       }
-      val call = downloadClient.newCall(reqBuilder.build())
 
-      val finalFile = call.execute().use { resp ->
-        coroutineContext.ensureActive()
-
-        if (resp.code == 416 && existingTmpLen > 0L) {
-          tmp.delete()
-          throw IOException("إعادة ضبط نطاق التحميل المؤقت")
-        }
-        if (resp.code in listOf(403, 404, 410)) {
-          tmp.delete()
-          throw PermanentHttpException(resp.code, "ملف السورة غير متوفر على الخادم (${resp.code})")
-        }
-        if (!resp.isSuccessful) {
-          throw IOException("تعذر تحميل السورة (${resp.code})")
-        }
-
-        val body = resp.body ?: throw IOException("الملف الصوتي فارغ")
-        val contentType = resp.header("Content-Type").orEmpty()
-        if (contentType.isNotBlank() &&
-          !contentType.contains("audio", ignoreCase = true) &&
-          !contentType.contains("octet-stream", ignoreCase = true)
-        ) {
-          tmp.delete()
-          throw PermanentHttpException(resp.code, "نوع الملف غير صالح للصوتيات")
-        }
-
-        val isResumingPartial = resp.code == 206 && existingTmpLen > 0L &&
-          resp.header("Content-Range")?.trim()?.startsWith("bytes $existingTmpLen-") == true
-
-        val bodyLen = body.contentLength()
-        val expectedTotalBytes = if (isResumingPartial) {
-          resp.header("Content-Range")
-            ?.substringAfter("/")
-            ?.trim()
-            ?.toLongOrNull()
-            ?: if (bodyLen > 0L) existingTmpLen + bodyLen else -1L
-        } else {
-          bodyLen
-        }
-
-        val remainingNeeded = when {
-          expectedTotalBytes > 0L && isResumingPartial -> (expectedTotalBytes - existingTmpLen).coerceAtLeast(0L)
-          expectedTotalBytes > 0L -> expectedTotalBytes
-          else -> 0L
-        }
-        val availNow = availableStorageBytes()
-        if (availNow < MIN_FREE_STORAGE_BYTES ||
-          (remainingNeeded > 0L && availNow < remainingNeeded + SAFETY_HEADROOM_BYTES)
-        ) {
-          throw LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل")
-        }
-        if (storageManager != null && chosenTarget.kind != StorageTargetKind.INTERNAL && remainingNeeded > 0L) {
-          val extCheck = storageManager.ensureFreeSpace(chosenTarget, StorageCategory.RECITERS, remainingNeeded)
-          if (extCheck.isFailure) {
-            val err = extCheck.exceptionOrNull()
-            when (err) {
-              is StorageUnavailableException -> throw err
-              is InsufficientStorageSpaceException -> throw LowStorageException(err.message ?: "مساحة التخزين منخفضة")
-              else -> throw LowStorageException(err?.message ?: "مساحة التخزين منخفضة، تعذر إكمال التحميل")
-            }
-          }
-        }
-
-        if (!isResumingPartial && tmp.exists()) {
-          tmp.delete()
-        }
-
-        var copied = if (isResumingPartial) existingTmpLen else 0L
-        var lastReportedProgress = if (expectedTotalBytes > 0L && copied > 0L) {
-          (copied.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0.01f, 0.99f)
-        } else {
-          0.01f
-        }
-        updateProgress(key, lastReportedProgress)
-        onProgress?.invoke(lastReportedProgress)
-
-        try {
-          body.byteStream().use { input ->
-            FileOutputStream(tmp, isResumingPartial).use { output ->
-              val buf = ByteArray(16 * 1024)
-              while (true) {
-                coroutineContext.ensureActive()
-                val read = input.read(buf)
-                if (read <= 0) break
-                output.write(buf, 0, read)
-                copied += read
-                if (expectedTotalBytes > 0L) {
-                  val pct = (copied.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0.01f, 0.99f)
-                  if (pct - lastReportedProgress >= 0.03f) {
-                    lastReportedProgress = pct
-                    updateProgress(key, pct)
-                    onProgress?.invoke(pct)
-                  }
-                }
-              }
-              output.flush()
-            }
-          }
-        } catch (cancel: CancellationException) {
-          throw cancel
-        } catch (io: IOException) {
-          val msg = io.message.orEmpty()
-          if (msg.contains("ENOSPC", ignoreCase = true) ||
-            msg.contains("No space left", ignoreCase = true) ||
-            availableStorageBytes() < MIN_FREE_STORAGE_BYTES
-          ) {
-            throw LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل")
-          }
-          throw io
-        }
-
-        coroutineContext.ensureActive()
-
-        if (copied <= 1024L || (expectedTotalBytes > 0L && copied < expectedTotalBytes)) {
-          tmp.delete()
-          throw IOException("حجم الملف الصوتي غير مكتمل")
-        }
-
-        val hash = Sha256Integrity.sha256Hex(tmp)
-        val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
-        val resultFile: File = if (chosenTarget.kind == StorageTargetKind.INTERNAL || storageManager == null) {
-          val shaOut = shaFile(reciterKey, surahId)
-          val shaTmp = File(shaOut.parentFile, "${shaOut.name}.tmp")
-          shaTmp.writeText(hash)
-          if (shaOut.exists()) shaOut.delete()
-          if (!shaTmp.renameTo(shaOut)) {
-            shaOut.writeText(hash)
-            shaTmp.delete()
-          }
-
-          if (dest.exists()) dest.delete()
-          if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
-          }
-          storageManager?.recordItemLocation(
-            category = StorageCategory.RECITERS,
-            itemId = key,
-            target = StorageTarget.INTERNAL_DEFAULT,
-            relativePath = relPath,
-            safDocumentUri = null,
-          )
-          dest
-        } else {
-          val written = storageManager.writeFromLocalSourceToTarget(
-            sourceFile = tmp,
-            category = StorageCategory.RECITERS,
-            itemId = key,
-            relativePath = relPath,
-            target = chosenTarget,
-            mimeType = "audio/mpeg",
-          ).getOrThrow()
-          tmp.delete()
-          if (written is ResolvedStorageFile.LocalFile) {
-            runCatching {
-              File(written.file.parentFile, "${written.file.name}.sha256").writeText(hash)
-            }
-            written.file
+      val dlResult = segmentedEngine.downloadToStaging(
+        url = url,
+        stagingFile = stagingFile,
+        expectedMinBytes = 1025L,
+        requirePdfMagicHeader = false,
+        expectedContentTypeCheck = { contentType ->
+          contentType.contains("audio", ignoreCase = true) ||
+            contentType.contains("octet-stream", ignoreCase = true)
+        },
+        onProgress = { downloaded, total ->
+          val pct = if (total > 0L) {
+            (downloaded.toFloat() / total.toFloat()).coerceIn(0.01f, 0.99f)
           } else {
-            dest
+            0.05f
           }
+          updateProgress(key, pct)
+          onProgress?.invoke(pct)
+        },
+      )
+
+      val hash = dlResult.sha256Hex
+      val resultFile: File = if (chosenTarget.kind == StorageTargetKind.INTERNAL || storageManager == null) {
+        val shaOut = shaFile(reciterKey, surahId)
+        val shaTmp = File(shaOut.parentFile, "${shaOut.name}.tmp")
+        shaTmp.writeText(hash)
+        if (shaOut.exists()) shaOut.delete()
+        if (!shaTmp.renameTo(shaOut)) {
+          shaOut.writeText(hash)
+          shaTmp.delete()
         }
 
-        _downloadedKeys.update { it + key }
-        recomputeReciterSummary(reciterKey)
-        clearProgress(key)
-        resultFile
+        dest.parentFile?.mkdirs()
+        if (dest.exists()) dest.delete()
+        if (!stagingFile.renameTo(dest)) {
+          stagingFile.copyTo(dest, overwrite = true)
+          stagingFile.delete()
+        }
+        storageManager?.recordItemLocation(
+          category = StorageCategory.RECITERS,
+          itemId = key,
+          target = StorageTarget.INTERNAL_DEFAULT,
+          relativePath = relPath,
+          safDocumentUri = null,
+          sizeBytes = dlResult.sizeBytes,
+          checksumSha256 = hash,
+          lastVerifiedAtMs = System.currentTimeMillis(),
+          stagingPath = null,
+          transferStatus = TransferStatus.COMPLETED,
+        )
+        dest
+      } else {
+        // Seed fast hot cache + record STAGED + schedule background WorkManager transfer
+        val hotCopy = hotCacheManager.putOrTouchFromLocalFile(
+          category = StorageCategory.RECITERS,
+          itemId = key,
+          sourceFile = stagingFile,
+          checksumSha256 = hash,
+        ).getOrNull()
+
+        storageManager.recordItemLocation(
+          category = StorageCategory.RECITERS,
+          itemId = key,
+          target = chosenTarget,
+          relativePath = relPath,
+          safDocumentUri = null,
+          sizeBytes = dlResult.sizeBytes,
+          checksumSha256 = hash,
+          lastVerifiedAtMs = System.currentTimeMillis(),
+          stagingPath = stagingFile.absolutePath,
+          transferStatus = TransferStatus.STAGED,
+        )
+        StorageStagingTransferWorker.enqueue(appContext)
+        hotCopy ?: stagingFile
       }
 
-      Result.success(finalFile)
+      _downloadedKeys.update { it + key }
+      recomputeReciterSummary(reciterKey)
+      clearProgress(key)
+      Result.success(resultFile)
     } catch (cancel: CancellationException) {
       clearProgress(key)
       throw cancel
+    } catch (segHttp: SegmentedHttpStatusException) {
+      clearProgress(key)
+      if (segHttp.statusCode in listOf(403, 404, 410)) {
+        Result.failure(PermanentHttpException(segHttp.statusCode, "ملف السورة غير متوفر على الخادم (${segHttp.statusCode})"))
+      } else {
+        Result.failure(PermanentHttpException(segHttp.statusCode, segHttp.message ?: "نوع الملف غير صالح للصوتيات"))
+      }
+    } catch (io: IOException) {
+      clearProgress(key)
+      val msg = io.message.orEmpty()
+      if (msg.contains("ENOSPC", ignoreCase = true) ||
+        msg.contains("No space left", ignoreCase = true) ||
+        availableStorageBytes() < MIN_FREE_STORAGE_BYTES
+      ) {
+        Result.failure(LowStorageException("مساحة التخزين منخفضة، تعذر إكمال التحميل"))
+      } else {
+        Result.failure(io)
+      }
     } catch (t: Throwable) {
       clearProgress(key)
       Result.failure(t)
@@ -554,6 +562,13 @@ class AudioCacheManager(
 
   suspend fun deleteTempFile(reciterKey: String, surahId: Int) = withContext(Dispatchers.IO) {
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.tmp").delete()
+    val relPath = "$reciterKey/${padSurahId(surahId)}.mp3"
+    val staged = storageManager?.stagingFileFor(StorageCategory.RECITERS, relPath)
+    if (staged != null) {
+      staged.delete()
+      File(staged.parentFile, "${staged.name}.part").delete()
+      File(staged.parentFile, "${staged.name}.segs").deleteRecursively()
+    }
   }
 
   suspend fun deleteCachedSurah(reciterKey: String, surahId: Int) = withContext(Dispatchers.IO) {
@@ -562,6 +577,12 @@ class AudioCacheManager(
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3").delete()
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.sha256").delete()
     File(File(audioRoot, reciterKey), "${padSurahId(surahId)}.mp3.tmp").delete()
+    hotCacheManager.removeEntry(StorageCategory.RECITERS, key)
+    val staged = storageManager?.stagingFileFor(StorageCategory.RECITERS, relPath)
+    if (staged != null) {
+      staged.delete()
+      File(staged.parentFile, "${staged.name}.segs").deleteRecursively()
+    }
     storageManager?.deleteItemEverywhere(
       category = StorageCategory.RECITERS,
       itemId = key,
@@ -583,7 +604,11 @@ class AudioCacheManager(
     if (dir.exists()) {
       dir.deleteRecursively()
     }
+    for (s in 1..114) {
+      hotCacheManager.removeEntry(StorageCategory.RECITERS, cacheKey(reciterKey, s))
+    }
     if (storageManager != null) {
+      File(File(storageManager.stagingRootDir(), StorageCategory.RECITERS.subDirName), reciterKey).deleteRecursively()
       storageManager.deleteItemEverywhere(
         category = StorageCategory.RECITERS,
         itemId = reciterKey,

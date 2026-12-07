@@ -708,6 +708,67 @@ class Mp3QuranRiwayatClient(
     }
   }
 
+  suspend fun getAvailableRiwayatWithReciters(
+    forceRefresh: Boolean = false,
+  ): Result<List<Mp3QuranRiwayaInfo>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val mapFile = File(cacheRoot, "riwayat_ar.json")
+      val cachedMapRaw = if (!forceRefresh && isCacheFresh(mapFile, RECITERS_CACHE_TTL_MS)) {
+        readFileOrNull(mapFile)
+      } else {
+        null
+      }
+      val rawMapJson = cachedMapRaw ?: runCatching {
+        val fetched = executeGetString(RIWAYAT_URL, "جلب قائمة الروايات")
+        writeAtomic(mapFile, fetched)
+        fetched
+      }.getOrElse { err ->
+        readFileOrNull(mapFile) ?: throw IllegalStateException(
+          mapErrorToArabic(err, "جلب قائمة الروايات"),
+          err,
+        )
+      }
+
+      val allRiwayat = Mp3QuranRiwayatParser.parseRiwayatJson(rawMapJson)
+        .filter { it.id > 0 && it.name.isNotBlank() }
+        .distinctBy { it.id }
+      if (allRiwayat.isEmpty()) {
+        throw IllegalStateException("لا توجد روايات متاحة حالياً")
+      }
+
+      val nonEmptyCacheFile = File(cacheRoot, "riwayat_nonempty_ids.txt")
+      val cachedNonEmptyIds = if (!forceRefresh && isCacheFresh(nonEmptyCacheFile, RECITERS_CACHE_TTL_MS)) {
+        readFileOrNull(nonEmptyCacheFile)
+          ?.split(",")
+          ?.mapNotNull { it.trim().toIntOrNull() }
+          ?.toSet()
+          ?.takeIf { it.isNotEmpty() }
+      } else {
+        null
+      }
+
+      val nonEmptyIds: Set<Int> = cachedNonEmptyIds ?: run {
+        val allIds = allRiwayat.map { it.id }
+        val reciters = fetchRecitersForAllRiwayasResilient(allIds, forceRefresh = forceRefresh)
+        val found = reciters.mapNotNull { r -> r.riwayaId?.takeIf { r.isPlayable } }.toMutableSet()
+        // Hafs (id = 1) is always backed by our primary catalog as well
+        found.add(1)
+        if (found.size > 1) {
+          runCatching { writeAtomic(nonEmptyCacheFile, found.sorted().joinToString(",")) }
+        }
+        found
+      }
+
+      val filtered = allRiwayat.filter { nonEmptyIds.contains(it.id) }
+      val ordered = buildList {
+        val hafs = filtered.firstOrNull { it.id == 1 } ?: Mp3QuranRiwayaInfo(1, "حفص عن عاصم")
+        add(hafs)
+        filtered.filter { it.id != 1 }.forEach { add(it) }
+      }
+      ordered
+    }
+  }
+
   suspend fun fetchAyahTimings(
     readId: Int,
     surahId: Int,

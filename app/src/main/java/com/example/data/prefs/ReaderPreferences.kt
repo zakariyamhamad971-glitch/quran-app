@@ -68,6 +68,17 @@ data class AyahBookmark(
 }
 
 @Immutable
+data class SavedOtherRiwayaChoice(
+  val riwayaId: Int,
+  val riwayaName: String,
+  val reciterKey: String,
+  val reciterId: Int? = null,
+  val moshafId: Int? = null,
+  val displayName: String,
+  val moshafName: String? = null,
+)
+
+@Immutable
 data class PersistedReaderState(
   val lastPage: Int = 1,
   val bookmarks: List<Int> = emptyList(),
@@ -91,6 +102,8 @@ data class PersistedReaderState(
   val globalFontSizes: Map<String, CachedGlobalFontSizes> = emptyMap(),
   val checkedTafsirEditionIds: Set<String> = emptySet(),
   val reciterPreferredMoshafIds: Map<Int, Int> = emptyMap(),
+  val savedOtherRiwayaByMushaf: Map<String, SavedOtherRiwayaChoice> = emptyMap(),
+  val hotCacheMaxBytes: Long = 1024L * 1024L * 1024L,
   val tafsirFontSizeSp: Float = 18f,
   val hasPromptedNotificationPermission: Boolean = false,
   val extendedPdfPageSizeMode: ExtendedPdfPageSizeMode = ExtendedPdfPageSizeMode.FIT_WIDTH,
@@ -103,6 +116,24 @@ data class CachedGlobalFontSizes(
 )
 
 class ReaderPreferences(private val context: Context) {
+  companion object {
+    const val HOT_CACHE_512_MB = 512L * 1024L * 1024L
+    const val HOT_CACHE_1_GB = 1024L * 1024L * 1024L
+    const val HOT_CACHE_2_GB = 2L * 1024L * 1024L * 1024L
+    const val HOT_CACHE_4_GB = 4L * 1024L * 1024L * 1024L
+
+    fun mushafAudioKey(
+      activeMushafIsPdf: Boolean,
+      activePdfMushafId: String?,
+      activeTextMushafId: String,
+    ): String {
+      return if (activeMushafIsPdf && !activePdfMushafId.isNullOrBlank()) {
+        "pdf:${activePdfMushafId.trim()}"
+      } else {
+        "text:${activeTextMushafId.ifBlank { "madinah_1421" }}"
+      }
+    }
+  }
   private object Keys {
     val LAST_PAGE = intPreferencesKey("last_page")
     val BOOKMARKS = stringSetPreferencesKey("bookmarks")
@@ -152,6 +183,8 @@ class ReaderPreferences(private val context: Context) {
     val TAFSIR_FONT_SIZE_SP = floatPreferencesKey("tafsir_font_size_sp")
     val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("has_prompted_notification_permission")
     val EXTENDED_PDF_PAGE_SIZE_MODE = stringPreferencesKey("extended_pdf_page_size_mode")
+    val SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON = stringPreferencesKey("saved_other_riwaya_by_mushaf_json")
+    val HOT_CACHE_MAX_BYTES = longPreferencesKey("hot_cache_max_bytes")
   }
 
   data class PersistedPrayerPreferences(
@@ -288,6 +321,9 @@ class ReaderPreferences(private val context: Context) {
       globalFontSizes = decodeGlobalFontSizes(prefs.safeGet(Keys.GLOBAL_FONT_SIZES)),
       checkedTafsirEditionIds = prefs.safeGet(Keys.CHECKED_TAFSIR_EDITION_IDS).orEmpty(),
       reciterPreferredMoshafIds = decodeReciterPreferredMoshafs(prefs.safeGet(Keys.RECITER_PREFERRED_MOSHAF_JSON)),
+      savedOtherRiwayaByMushaf = decodeSavedOtherRiwayaMap(prefs.safeGet(Keys.SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON)),
+      hotCacheMaxBytes = (prefs.safeGet(Keys.HOT_CACHE_MAX_BYTES) ?: HOT_CACHE_1_GB)
+        .coerceIn(HOT_CACHE_512_MB, HOT_CACHE_4_GB),
       recentPages = decodeRecentPages(prefs.safeGet(Keys.RECENT_PAGES)),
       tafsirFontSizeSp = (prefs.safeGet(Keys.TAFSIR_FONT_SIZE_SP) ?: 18f).coerceIn(18f, 32f),
       hasPromptedNotificationPermission = prefs.safeGet(Keys.NOTIFICATION_PERMISSION_PROMPTED) ?: false,
@@ -861,6 +897,82 @@ class ReaderPreferences(private val context: Context) {
           val rId = k.toIntOrNull() ?: continue
           val mId = root.optInt(k, -1)
           if (rId > 0 && mId > 0) put(rId, mId)
+        }
+      }
+    }.getOrDefault(emptyMap())
+  }
+
+  suspend fun saveOtherRiwayaChoice(mushafKey: String, choice: SavedOtherRiwayaChoice) {
+    if (mushafKey.isBlank() || choice.reciterKey.isBlank()) return
+    context.dataStore.edit { prefs ->
+      val current = decodeSavedOtherRiwayaMap(prefs[Keys.SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON]).toMutableMap()
+      current[mushafKey] = choice
+      prefs[Keys.SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON] = encodeSavedOtherRiwayaMap(current)
+    }
+  }
+
+  suspend fun clearOtherRiwayaChoice(mushafKey: String) {
+    if (mushafKey.isBlank()) return
+    context.dataStore.edit { prefs ->
+      val current = decodeSavedOtherRiwayaMap(prefs[Keys.SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON]).toMutableMap()
+      if (current.remove(mushafKey) != null) {
+        prefs[Keys.SAVED_OTHER_RIWAYA_BY_MUSHAF_JSON] = encodeSavedOtherRiwayaMap(current)
+      }
+    }
+  }
+
+  suspend fun setHotCacheMaxBytes(maxBytes: Long) {
+    val clamped = maxBytes.coerceIn(HOT_CACHE_512_MB, HOT_CACHE_4_GB)
+    context.dataStore.edit { it[Keys.HOT_CACHE_MAX_BYTES] = clamped }
+  }
+
+  private fun encodeSavedOtherRiwayaMap(map: Map<String, SavedOtherRiwayaChoice>): String {
+    val root = JSONObject()
+    for ((k, v) in map) {
+      root.put(
+        k,
+        JSONObject().apply {
+          put("riwayaId", v.riwayaId)
+          put("riwayaName", v.riwayaName)
+          put("reciterKey", v.reciterKey)
+          v.reciterId?.let { put("reciterId", it) }
+          v.moshafId?.let { put("moshafId", it) }
+          put("displayName", v.displayName)
+          v.moshafName?.let { put("moshafName", it) }
+        },
+      )
+    }
+    return root.toString()
+  }
+
+  private fun decodeSavedOtherRiwayaMap(raw: String?): Map<String, SavedOtherRiwayaChoice> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+      val root = JSONObject(raw)
+      buildMap {
+        val keys = root.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val obj = root.optJSONObject(k) ?: continue
+          val riwayaId = obj.optInt("riwayaId", -1)
+          val reciterKey = obj.optString("reciterKey", "").trim()
+          val displayName = obj.optString("displayName", "").trim()
+          if (riwayaId > 0 && reciterKey.isNotEmpty() && displayName.isNotEmpty()) {
+            val reciterId = obj.optInt("reciterId", -1).takeIf { it > 0 }
+            val moshafId = obj.optInt("moshafId", -1).takeIf { it > 0 }
+            put(
+              k,
+              SavedOtherRiwayaChoice(
+                riwayaId = riwayaId,
+                riwayaName = obj.optString("riwayaName", "").trim(),
+                reciterKey = reciterKey,
+                reciterId = reciterId,
+                moshafId = moshafId,
+                displayName = displayName,
+                moshafName = obj.optString("moshafName", "").trim().takeIf { it.isNotEmpty() },
+              ),
+            )
+          }
         }
       }
     }.getOrDefault(emptyMap())

@@ -86,6 +86,7 @@ class PlaybackController(
     val autoPlay: Boolean,
     val title: String,
     val artist: String,
+    val riwayaLabel: String,
   )
 
   companion object {
@@ -165,6 +166,7 @@ class PlaybackController(
         svc.configureMetadata(
           title = pending.title,
           artist = pending.artist,
+          riwayaLabel = pending.riwayaLabel,
           onPrevSurah = { prevSurah() },
           onNextSurah = { nextSurah() },
         )
@@ -245,14 +247,28 @@ class PlaybackController(
     positionMs: Long,
     speed: Float,
   ) {
+    val changedReciter = _uiState.value.currentReciter?.key != reciter.key
+    if (changedReciter) {
+      currentAyahTimings = emptyList()
+      currentVersePlaylist = emptyList()
+      isVerseByVerseMode = false
+      runCatching {
+        player?.stop()
+        player?.clearMediaItems()
+      }
+    }
     _uiState.update {
       it.copy(
+        isPlaying = if (changedReciter) false else it.isPlaying,
+        isBuffering = if (changedReciter) false else it.isBuffering,
         currentReciter = reciter,
         currentSurahId = surahId,
         currentSurahName = surahNamesMap[surahId].orEmpty(),
         positionMs = positionMs,
         playbackSpeed = speed.coerceIn(0.75f, 1.25f),
-        hasAyahTiming = if (reciter.isPdfModeReciter) reciter.hasAyahTiming else it.hasAyahTiming,
+        activePlayingVerseKey = if (changedReciter) null else it.activePlayingVerseKey,
+        hasAyahTiming = if (reciter.isPdfModeReciter) reciter.hasAyahTiming else if (changedReciter) false else it.hasAyahTiming,
+        errorMessage = null,
       )
     }
     player?.playbackParameters = PlaybackParameters(speed.coerceIn(0.75f, 1.25f))
@@ -548,6 +564,7 @@ class PlaybackController(
         playbackService?.configureMetadata(
           title = resolvedTitle,
           artist = reciter.displayName,
+          riwayaLabel = riwayaLabel,
           onPrevSurah = { prevSurah() },
           onNextSurah = { nextSurah() },
         )
@@ -566,6 +583,7 @@ class PlaybackController(
           autoPlay = autoPlay,
           title = resolvedTitle,
           artist = reciter.displayName,
+          riwayaLabel = riwayaLabel,
         )
       }
 

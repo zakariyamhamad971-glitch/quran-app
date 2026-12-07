@@ -16,6 +16,7 @@ import android.os.IBinder
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.MainActivity
 
@@ -49,7 +50,17 @@ class QabasatPlaybackService : Service() {
       .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
       .build()
 
+    val loadControl = DefaultLoadControl.Builder()
+      .setBufferDurationsMs(
+        30_000,
+        120_000,
+        1_500,
+        3_000,
+      )
+      .build()
+
     exoPlayer = ExoPlayer.Builder(this)
+      .setLoadControl(loadControl)
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(true)
       .setSeekBackIncrementMs(10_000L)
@@ -138,6 +149,7 @@ class QabasatPlaybackService : Service() {
   fun configureMetadata(
     title: String,
     artist: String,
+    riwayaLabel: String = "حفص عن عاصم",
     onPrevSurah: () -> Unit,
     onNextSurah: () -> Unit,
   ) {
@@ -149,7 +161,7 @@ class QabasatPlaybackService : Service() {
     val meta = MediaMetadata.Builder()
       .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
       .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-      .putString(MediaMetadata.METADATA_KEY_ALBUM, "قبسات — حفص عن عاصم")
+      .putString(MediaMetadata.METADATA_KEY_ALBUM, "قبسات — ${riwayaLabel.ifBlank { "حفص عن عاصم" }}")
       .apply {
         val dur = exoPlayer.duration
         if (dur > 0L) putLong(MediaMetadata.METADATA_KEY_DURATION, dur)

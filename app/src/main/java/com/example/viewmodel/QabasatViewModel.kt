@@ -11,6 +11,7 @@ import com.example.StartupStabilityManager
 import com.example.data.audio.AudioBatchUiSummary
 import com.example.data.audio.AudioDownloadManager
 import com.example.data.audio.AudioRepository
+import com.example.data.audio.Mp3QuranRiwayaInfo
 import com.example.data.audio.RecitationRange
 import com.example.data.audio.ReciterMoshafStyle
 import com.example.data.audio.ReciterStorageSummary
@@ -25,6 +26,7 @@ import com.example.data.pdf.PdfMushafTransferState
 import com.example.data.pdf.PdfOpenSource
 import com.example.data.pdf.PdfRendererBridge
 import com.example.data.pdf.RiwayaColorGuideSection
+import com.example.data.storage.LocalHotCacheManager
 import com.example.data.storage.StorageCategory
 import com.example.data.storage.StorageLocationManager
 import com.example.data.storage.StorageSettingsUiState
@@ -38,6 +40,7 @@ import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
 import com.example.data.prefs.PersistedReaderState
 import com.example.data.prefs.ReaderPreferences
+import com.example.data.prefs.SavedOtherRiwayaChoice
 import com.example.data.quran.CreditSourceInfo
 import com.example.data.quran.DownloadedTafsirEdition
 import com.example.data.quran.GlobalFontSizingProgress
@@ -160,6 +163,8 @@ data class ReaderUiState(
   val androidApiLevelText: String = "API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})",
   val recentPages: List<Int> = emptyList(),
   val tafsirFontSizeSp: Float = 18f,
+  val isListeningOtherRiwaya: Boolean = false,
+  val activeOtherRiwayaName: String? = null,
 ) {
   val activePdfEntry: PdfMushafEntry?
     get() {
@@ -177,6 +182,12 @@ data class ReaderUiState(
 
   val suppressMadinahMetadataForActivePdf: Boolean
     get() = activeMushafIsPdf && activePdfEntry?.isExtendedQiraatMushaf == true
+
+  val activeMushafHasPageToAyahMapping: Boolean
+    get() = !activeMushafIsPdf || (!suppressMadinahMetadataForActivePdf && activePdfEntry?.pages == 604)
+
+  val mushafHasOwnReciters: Boolean
+    get() = !activeMushafIsPdf || (activePdfEntry?.apiRiwayaIds?.isNotEmpty() == true) || primaryReciters.isNotEmpty()
 
   val activePageNumberOffset: Int
     get() = if (activeMushafIsPdf) activePdfEntry?.effectivePageNumberOffset ?: 0 else 0
@@ -217,6 +228,18 @@ data class DownloadableRecitersUiState(
   val errorMessage: String? = null,
 )
 
+@Immutable
+data class OtherRiwayaChooserUiState(
+  val isVisible: Boolean = false,
+  val availableRiwayat: List<Mp3QuranRiwayaInfo> = emptyList(),
+  val riwayatLoading: Boolean = false,
+  val riwayatError: String? = null,
+  val selectedRiwaya: Mp3QuranRiwayaInfo? = null,
+  val reciters: List<VerifiedReciter> = emptyList(),
+  val recitersLoading: Boolean = false,
+  val recitersError: String? = null,
+)
+
 class QabasatViewModel(application: Application) : AndroidViewModel(application) {
   companion object {
     private const val SINGLE_PAGE_CACHE_LIMIT = 8
@@ -231,7 +254,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private val audioDownloadManager = AudioDownloadManager.getInstance(application)
   private val audioCacheManager = audioDownloadManager.cacheManager
   private val storageLocationManager = StorageLocationManager.getInstance(application)
+  private val localHotCacheManager = LocalHotCacheManager.getInstance(application)
   val storageState: StateFlow<StorageSettingsUiState> = storageLocationManager.state
+  val hotCacheUsageBytes: StateFlow<Long> = localHotCacheManager.usageBytes
 
   private val preferences = ReaderPreferences(application)
   private val pageBitmapRenderer = MushafPageBitmapRenderer(application)
@@ -314,6 +339,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     .map<_, Boolean?> { it.hasPromptedNotificationPermission }
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+  val hotCacheMaxBytesState: StateFlow<Long> = preferences.stateFlow
+    .map { it.hotCacheMaxBytes }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderPreferences.HOT_CACHE_1_GB)
 
   val pdfTransferStates: StateFlow<Map<String, PdfMushafTransferState>> = pdfMushafRepository.transferStates
   val offlinePdfIds: StateFlow<Set<String>> = pdfMushafRepository.offlineDownloadedIds
@@ -405,6 +435,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   val downloadableRecitersState: StateFlow<DownloadableRecitersUiState> = _downloadableRecitersState.asStateFlow()
   private var downloadableRecitersJob: Job? = null
 
+  private val _otherRiwayaChooserState = MutableStateFlow(OtherRiwayaChooserUiState())
+  val otherRiwayaChooserState: StateFlow<OtherRiwayaChooserUiState> = _otherRiwayaChooserState.asStateFlow()
+  private var otherRiwayatJob: Job? = null
+  private var otherRiwayaRecitersJob: Job? = null
+
   private val pageJobs = mutableMapOf<Int, Job>()
   private val pageJobVisiblePriority = mutableMapOf<Int, Boolean>()
   private val pageLruOrder = ArrayDeque<Int>()
@@ -443,6 +478,12 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   init {
     bootstrap()
+    viewModelScope.launch {
+      localHotCacheManager.refreshUsageAsync()
+      hotCacheMaxBytesState.collect { maxBytes ->
+        localHotCacheManager.setMaxBytes(maxBytes)
+      }
+    }
   }
 
   private fun ensurePlaybackConnected() {
@@ -470,7 +511,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun followPlayingVersePage(verseKey: String) {
-    if (_uiState.value.suppressMadinahMetadataForActivePdf) return
+    if (!_uiState.value.activeMushafHasPageToAyahMapping) return
     val pagesMap = _pagesState.value
     val currentPageNum = _uiState.value.currentPage
     val loadedCurrent = pagesMap[currentPageNum]
@@ -488,7 +529,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
     viewModelScope.launch {
       val page = quranRepository.getVersePageNumber(verseKey)
-      if (page != null && page != _uiState.value.currentPage && !_uiState.value.suppressMadinahMetadataForActivePdf) {
+      if (page != null && page != _uiState.value.currentPage && _uiState.value.activeMushafHasPageToAyahMapping) {
         jumpToPage(page)
       }
     }
@@ -881,6 +922,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       preferences.addDownloadedMushaf(item.id)
       preferences.setActiveTextMushaf(item.id, item.edition)
       val wasPdf = _uiState.value.activeMushafIsPdf
+      val prevEdition = _uiState.value.mushafEdition
       _uiState.update {
         it.copy(
           mushafEdition = item.edition,
@@ -890,10 +932,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       }
       val nextSpec = rebuildRenderSpec()
       onRenderSpecUpdated(nextSpec)
-      if (wasPdf) {
-        if (audioState.value.currentReciter?.isPdfModeReciter == true) {
-          playbackController.clearReciterSelection()
-        }
+      if (wasPdf || prevEdition != item.edition) {
         reloadRecitersForCurrentState(forceRefresh = false)
       }
       com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
@@ -915,6 +954,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       fontSizingFailedKeys.clear()
       val wasPdf = _uiState.value.activeMushafIsPdf
+      val prevEdition = _uiState.value.mushafEdition
       preferences.setActiveTextMushaf(item.id, item.edition)
       _uiState.update {
         it.copy(
@@ -925,10 +965,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       }
       val nextSpec = rebuildRenderSpec()
       onRenderSpecUpdated(nextSpec)
-      if (wasPdf) {
-        if (audioState.value.currentReciter?.isPdfModeReciter == true) {
-          playbackController.clearReciterSelection()
-        }
+      if (wasPdf || prevEdition != item.edition) {
         reloadRecitersForCurrentState(forceRefresh = false)
       }
       com.example.widget.PrayerWidgetUpdater.requestRefresh(getApplication())
@@ -1107,13 +1144,6 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun selectPdfMushaf(entry: PdfMushafEntry) {
     clearVerseSelection()
-    val currentReciter = audioState.value.currentReciter
-    val compatible = currentReciter != null &&
-      currentReciter.isPdfModeReciter &&
-      currentReciter.riwayaId in entry.apiRiwayaIds
-    if (!compatible) {
-      playbackController.clearReciterSelection()
-    }
     viewModelScope.launch {
       preferences.setActivePdfMushaf(entry.id)
       val targetTotalPages = entry.pages.coerceAtLeast(1)
@@ -1449,6 +1479,15 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     return allPlayable.firstOrNull()
   }
 
+  private fun currentMushafAudioKey(snapshot: ReaderUiState = _uiState.value): String {
+    val textId = MushafRegistry.getByEdition(snapshot.mushafEdition).id
+    return ReaderPreferences.mushafAudioKey(
+      activeMushafIsPdf = snapshot.activeMushafIsPdf,
+      activePdfMushafId = snapshot.activePdfMushafId,
+      activeTextMushafId = textId,
+    )
+  }
+
   private fun loadRecitersForCurrentMode(
     selectedReciterKey: String?,
     lastSurahId: Int,
@@ -1458,8 +1497,35 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   ) {
     recitersJob?.cancel()
     recitersJob = viewModelScope.launch {
-      val preferredByReciterId = preferences.stateFlow.first().reciterPreferredMoshafIds
+      val savedState = preferences.stateFlow.first()
+      val preferredByReciterId = savedState.reciterPreferredMoshafIds
       val snapshot = _uiState.value
+      val mushafKey = currentMushafAudioKey(snapshot)
+      val savedOtherChoice = savedState.savedOtherRiwayaByMushaf[mushafKey]
+
+      suspend fun tryResolveSavedOtherReciter(): VerifiedReciter? {
+        val choice = savedOtherChoice ?: return null
+        val res = audioRepository.getRecitersForOtherRiwaya(
+          riwayaId = choice.riwayaId,
+          riwayaName = choice.riwayaName,
+          forceRefresh = false,
+        )
+        val rawList = res.getOrNull().orEmpty()
+        val list = applyPreferredStyles(rawList, preferredByReciterId)
+        val playable = list.filter { it.isPlayable }
+        val matched = playable.firstOrNull { it.key == choice.reciterKey }
+          ?: choice.reciterId?.let { rId -> playable.firstOrNull { it.reciterId == rId } }
+          ?: return null
+        val styled = choice.moshafId?.let { mId ->
+          matched.availableStyles.firstOrNull { it.moshafId == mId }?.let { matched.withSelectedStyle(it) }
+        } ?: matched
+        return if (styled.riwayaName.isBlank() && choice.riwayaName.isNotBlank()) {
+          styled.copy(riwayaName = choice.riwayaName)
+        } else {
+          styled
+        }
+      }
+
       if (snapshot.activeMushafIsPdf) {
         val targetPdfId = snapshot.activePdfMushafId
         var pdfEntry = snapshot.pdfMushafs.firstOrNull { it.id == targetPdfId }
@@ -1476,12 +1542,52 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
               primaryReciters = emptyList(),
               additionalReciters = emptyList(),
-              recitersLoading = false,
+              recitersLoading = savedOtherChoice != null,
               recitersError = null,
             )
           }
-          if (audioState.value.currentReciter != null) {
-            playbackController.clearReciterSelection()
+          if (savedOtherChoice != null) {
+            val resolvedOther = tryResolveSavedOtherReciter()
+            if (_uiState.value.activeMushafIsPdf != true || _uiState.value.activePdfMushafId != targetPdfId) {
+              return@launch
+            }
+            if (resolvedOther != null) {
+              _uiState.update {
+                it.copy(
+                  recitersLoading = false,
+                  isListeningOtherRiwaya = true,
+                  activeOtherRiwayaName = resolvedOther.riwayaName.ifBlank { savedOtherChoice.riwayaName },
+                )
+              }
+              val current = audioState.value.currentReciter
+              if (current?.key != resolvedOther.key || current.riwayaId != resolvedOther.riwayaId || current.hasAyahTiming != resolvedOther.hasAyahTiming) {
+                playbackController.restoreSelectionWithoutPlaying(
+                  reciter = resolvedOther,
+                  surahId = lastSurahId,
+                  positionMs = lastPositionMs,
+                  speed = playbackSpeed,
+                )
+              }
+            } else {
+              _uiState.update {
+                it.copy(
+                  recitersLoading = false,
+                  isListeningOtherRiwaya = true,
+                  activeOtherRiwayaName = savedOtherChoice.riwayaName,
+                )
+              }
+            }
+          } else {
+            _uiState.update {
+              it.copy(
+                recitersLoading = false,
+                isListeningOtherRiwaya = false,
+                activeOtherRiwayaName = null,
+              )
+            }
+            if (audioState.value.currentReciter != null) {
+              playbackController.clearReciterSelection()
+            }
           }
           return@launch
         }
@@ -1491,23 +1597,29 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.activeMushafIsPdf != true || _uiState.value.activePdfMushafId != targetPdfId) {
           return@launch
         }
-        res.onSuccess { rawList ->
-          val list = applyPreferredStyles(rawList, preferredByReciterId)
+        val rawList = res.getOrNull()
+        val resolvedOther = tryResolveSavedOtherReciter()
+        if (_uiState.value.activeMushafIsPdf != true || _uiState.value.activePdfMushafId != targetPdfId) {
+          return@launch
+        }
+        if (rawList != null || resolvedOther != null) {
+          val list = rawList?.let { applyPreferredStyles(it, preferredByReciterId) }.orEmpty()
           _uiState.update {
             it.copy(
               primaryReciters = list,
               additionalReciters = emptyList(),
               recitersLoading = false,
               recitersError = null,
+              isListeningOtherRiwaya = resolvedOther != null,
+              activeOtherRiwayaName = resolvedOther?.riwayaName?.ifBlank { savedOtherChoice?.riwayaName },
             )
           }
-          val allPlayable = list.filter { it.isPlayable }
-          val restored = findRestoredReciter(allPlayable, selectedReciterKey)
+          val targetReciter = resolvedOther ?: findRestoredReciter(list.filter { it.isPlayable }, selectedReciterKey)
           val current = audioState.value.currentReciter
-          if (restored != null) {
-            if (current?.key != restored.key || current.riwayaId != restored.riwayaId || current.hasAyahTiming != restored.hasAyahTiming) {
+          if (targetReciter != null) {
+            if (current?.key != targetReciter.key || current.riwayaId != targetReciter.riwayaId || current.hasAyahTiming != targetReciter.hasAyahTiming) {
               playbackController.restoreSelectionWithoutPlaying(
-                reciter = restored,
+                reciter = targetReciter,
                 surahId = lastSurahId,
                 positionMs = lastPositionMs,
                 speed = playbackSpeed,
@@ -1516,19 +1628,23 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
           } else if (current != null) {
             playbackController.clearReciterSelection()
           }
-        }.onFailure {
+        } else {
           _uiState.update {
             it.copy(
               primaryReciters = emptyList(),
               additionalReciters = emptyList(),
               recitersLoading = false,
               recitersError = "تعذر تحميل قائمة القراء",
+              isListeningOtherRiwaya = false,
+              activeOtherRiwayaName = null,
             )
           }
         }
       } else {
         _uiState.update { it.copy(recitersLoading = true, recitersError = null) }
         val res = audioRepository.getVerifiedRecitersCatalog()
+        if (_uiState.value.activeMushafIsPdf) return@launch
+        val resolvedOther = tryResolveSavedOtherReciter()
         if (_uiState.value.activeMushafIsPdf) return@launch
         res.onSuccess { (rawPrimary, rawAdditional) ->
           val primary = applyPreferredStyles(rawPrimary, preferredByReciterId)
@@ -1539,15 +1655,21 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
               additionalReciters = additional,
               recitersLoading = false,
               recitersError = null,
+              isListeningOtherRiwaya = resolvedOther != null,
+              activeOtherRiwayaName = resolvedOther?.riwayaName?.ifBlank { savedOtherChoice?.riwayaName },
             )
           }
           val allPlayable = (primary + additional).filter { it.isPlayable }
-          val restored = findRestoredReciter(allPlayable, selectedReciterKey)
-          if (restored != null) {
+          val targetReciter = resolvedOther ?: findRestoredReciter(allPlayable, selectedReciterKey)
+          if (targetReciter != null) {
             val current = audioState.value.currentReciter
-            if (current == null || current.isPdfModeReciter || current.key != restored.key) {
+            if (current == null ||
+              current.key != targetReciter.key ||
+              current.riwayaId != targetReciter.riwayaId ||
+              current.isPdfModeReciter != targetReciter.isPdfModeReciter
+            ) {
               playbackController.restoreSelectionWithoutPlaying(
-                reciter = restored,
+                reciter = targetReciter,
                 surahId = lastSurahId,
                 positionMs = lastPositionMs,
                 speed = playbackSpeed,
@@ -1627,7 +1749,8 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun setMushafEdition(edition: MushafEdition) {
     val wasPdf = _uiState.value.activeMushafIsPdf
-    if (!wasPdf && edition == _uiState.value.mushafEdition) return
+    val prevEdition = _uiState.value.mushafEdition
+    if (!wasPdf && edition == prevEdition) return
     val item = MushafRegistry.getByEdition(edition)
     _uiState.update { it.copy(mushafEdition = edition, activeMushafIsPdf = false) }
     viewModelScope.launch {
@@ -1641,10 +1764,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (nextSpec != activeRenderSpec) {
       onRenderSpecUpdated(nextSpec)
     }
-    if (wasPdf) {
-      if (audioState.value.currentReciter?.isPdfModeReciter == true) {
-        playbackController.clearReciterSelection()
-      }
+    if (wasPdf || prevEdition != edition) {
       reloadRecitersForCurrentState(forceRefresh = false)
     }
   }
@@ -2782,8 +2902,18 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (!reciter.isPlayable) return
     val rId = reciter.reciterId
     val mId = reciter.moshafId
-    if (rId != null && mId != null) {
-      viewModelScope.launch { preferences.saveReciterPreferredMoshaf(rId, mId) }
+    val mushafKey = currentMushafAudioKey()
+    _uiState.update {
+      it.copy(
+        isListeningOtherRiwaya = false,
+        activeOtherRiwayaName = null,
+      )
+    }
+    viewModelScope.launch {
+      preferences.clearOtherRiwayaChoice(mushafKey)
+      if (rId != null && mId != null) {
+        preferences.saveReciterPreferredMoshaf(rId, mId)
+      }
     }
     ensurePlaybackConnected()
     val currentSurah = audioState.value.currentSurahId
@@ -2813,11 +2943,230 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         additionalReciters = replaceMatching(st.additionalReciters),
       )
     }
-    val rId = updated.reciterId
-    if (rId != null) {
-      viewModelScope.launch { preferences.saveReciterPreferredMoshaf(rId, style.moshafId) }
-    }
     selectReciter(updated)
+  }
+
+  fun openOtherRiwayaChooser() {
+    _otherRiwayaChooserState.update {
+      it.copy(
+        isVisible = true,
+        selectedRiwaya = null,
+        reciters = emptyList(),
+        recitersLoading = false,
+        recitersError = null,
+      )
+    }
+    if (_otherRiwayaChooserState.value.availableRiwayat.isEmpty()) {
+      loadOtherRiwayatCatalog(forceRefresh = false)
+    }
+  }
+
+  fun dismissOtherRiwayaChooser() {
+    otherRiwayaRecitersJob?.cancel()
+    _otherRiwayaChooserState.update {
+      it.copy(
+        isVisible = false,
+        selectedRiwaya = null,
+        recitersLoading = false,
+        recitersError = null,
+      )
+    }
+  }
+
+  fun loadOtherRiwayatCatalog(forceRefresh: Boolean = false) {
+    if (!forceRefresh && otherRiwayatJob?.isActive == true) return
+    otherRiwayatJob?.cancel()
+    otherRiwayatJob = viewModelScope.launch {
+      _otherRiwayaChooserState.update {
+        it.copy(
+          riwayatLoading = true,
+          riwayatError = null,
+        )
+      }
+      val res = audioRepository.getAvailableOtherRiwayat(forceRefresh = forceRefresh)
+      res.onSuccess { list ->
+        _otherRiwayaChooserState.update {
+          it.copy(
+            availableRiwayat = list,
+            riwayatLoading = false,
+            riwayatError = null,
+          )
+        }
+      }.onFailure { err ->
+        _otherRiwayaChooserState.update { st ->
+          st.copy(
+            riwayatLoading = false,
+            riwayatError = err.localizedMessage?.takeIf { m -> m.isNotBlank() }
+              ?: "تعذر تحميل قائمة القراءات، تحقق من الاتصال بالإنترنت",
+          )
+        }
+      }
+    }
+  }
+
+  fun selectChooserRiwaya(riwaya: Mp3QuranRiwayaInfo, forceRefresh: Boolean = false) {
+    otherRiwayaRecitersJob?.cancel()
+    _otherRiwayaChooserState.update {
+      it.copy(
+        selectedRiwaya = riwaya,
+        reciters = emptyList(),
+        recitersLoading = true,
+        recitersError = null,
+      )
+    }
+    otherRiwayaRecitersJob = viewModelScope.launch {
+      val preferredByReciterId = preferences.stateFlow.first().reciterPreferredMoshafIds
+      val res = audioRepository.getRecitersForOtherRiwaya(
+        riwayaId = riwaya.id,
+        riwayaName = riwaya.name,
+        forceRefresh = forceRefresh,
+      )
+      if (_otherRiwayaChooserState.value.selectedRiwaya?.id != riwaya.id) return@launch
+      res.onSuccess { rawList ->
+        val styled = applyPreferredStyles(rawList, preferredByReciterId)
+        _otherRiwayaChooserState.update {
+          it.copy(
+            reciters = styled,
+            recitersLoading = false,
+            recitersError = null,
+          )
+        }
+      }.onFailure { err ->
+        _otherRiwayaChooserState.update {
+          it.copy(
+            reciters = emptyList(),
+            recitersLoading = false,
+            recitersError = err.localizedMessage?.takeIf { m -> m.isNotBlank() }
+              ?: "تعذر تحميل قراء هذه الرواية، تحقق من الاتصال بالإنترنت",
+          )
+        }
+      }
+    }
+  }
+
+  fun clearChooserRiwaya() {
+    otherRiwayaRecitersJob?.cancel()
+    _otherRiwayaChooserState.update {
+      it.copy(
+        selectedRiwaya = null,
+        reciters = emptyList(),
+        recitersLoading = false,
+        recitersError = null,
+      )
+    }
+  }
+
+  fun selectOtherRiwayaReciter(reciter: VerifiedReciter) {
+    if (!reciter.isPlayable) return
+    val chosenRiwaya = _otherRiwayaChooserState.value.selectedRiwaya
+    val riwayaId = chosenRiwaya?.id ?: reciter.riwayaId ?: 1
+    val riwayaName = chosenRiwaya?.name?.takeIf { it.isNotBlank() }
+      ?: reciter.riwayaName.ifBlank { "حفص عن عاصم" }
+    val effectiveReciter = reciter.copy(
+      riwayaId = riwayaId,
+      riwayaName = riwayaName,
+    )
+    val mushafKey = currentMushafAudioKey()
+    val rId = effectiveReciter.reciterId
+    val mId = effectiveReciter.moshafId
+    viewModelScope.launch {
+      if (rId != null && mId != null) {
+        preferences.saveReciterPreferredMoshaf(rId, mId)
+      }
+      preferences.saveOtherRiwayaChoice(
+        mushafKey = mushafKey,
+        choice = SavedOtherRiwayaChoice(
+          riwayaId = riwayaId,
+          riwayaName = riwayaName,
+          reciterKey = effectiveReciter.key,
+          reciterId = rId,
+          moshafId = mId,
+          displayName = effectiveReciter.displayName,
+          moshafName = effectiveReciter.moshafName,
+        ),
+      )
+    }
+    _uiState.update {
+      it.copy(
+        isListeningOtherRiwaya = true,
+        activeOtherRiwayaName = riwayaName,
+      )
+    }
+    _otherRiwayaChooserState.update {
+      it.copy(
+        isVisible = false,
+        selectedRiwaya = null,
+        reciters = emptyList(),
+        recitersLoading = false,
+        recitersError = null,
+      )
+    }
+    ensurePlaybackConnected()
+    val currentSurah = audioState.value.currentSurahId.takeIf { it in 1..114 } ?: 1
+    val surahToPlay = if (effectiveReciter.availableSurahs.contains(currentSurah)) {
+      currentSurah
+    } else {
+      effectiveReciter.availableSurahs.minOrNull() ?: 1
+    }
+    playbackController.playSurah(
+      reciter = effectiveReciter,
+      surahId = surahToPlay,
+      startPositionMs = 0L,
+      autoPlay = true,
+    )
+  }
+
+  fun selectOtherRiwayaReciterStyle(reciter: VerifiedReciter, style: ReciterMoshafStyle) {
+    if (!reciter.isPlayable) return
+    val updated = reciter.withSelectedStyle(style)
+    _otherRiwayaChooserState.update { st ->
+      st.copy(
+        reciters = st.reciters.map { item ->
+          if (item.reciterId == reciter.reciterId && item.riwayaId == reciter.riwayaId) updated else item
+        },
+      )
+    }
+    selectOtherRiwayaReciter(updated)
+  }
+
+  fun returnToMushafReciter() {
+    val snapshot = _uiState.value
+    if (!snapshot.mushafHasOwnReciters) return
+    val mushafKey = currentMushafAudioKey(snapshot)
+    val wasPlaying = audioState.value.isPlaying
+    val currentSurah = audioState.value.currentSurahId.takeIf { it in 1..114 } ?: 1
+    _uiState.update {
+      it.copy(
+        isListeningOtherRiwaya = false,
+        activeOtherRiwayaName = null,
+      )
+    }
+    viewModelScope.launch {
+      preferences.clearOtherRiwayaChoice(mushafKey)
+      val saved = preferences.stateFlow.first()
+      val ownPlayable = (_uiState.value.primaryReciters + _uiState.value.additionalReciters).filter { it.isPlayable }
+      val restored = findRestoredReciter(ownPlayable, saved.selectedReciterKey)
+      if (restored != null) {
+        ensurePlaybackConnected()
+        val surahToPlay = if (restored.availableSurahs.contains(currentSurah)) {
+          currentSurah
+        } else {
+          restored.availableSurahs.minOrNull() ?: 1
+        }
+        if (wasPlaying) {
+          playbackController.playSurah(restored, surahToPlay, 0L, autoPlay = true)
+        } else {
+          playbackController.restoreSelectionWithoutPlaying(
+            reciter = restored,
+            surahId = surahToPlay,
+            positionMs = 0L,
+            speed = audioState.value.playbackSpeed,
+          )
+        }
+      } else {
+        reloadRecitersForCurrentState(forceRefresh = false)
+      }
+    }
   }
 
   fun playSurah(surahId: Int) {
@@ -3004,9 +3353,24 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   fun refreshStorageHealth() {
     viewModelScope.launch {
       storageLocationManager.refreshHealthAndVolumes()
+      localHotCacheManager.refreshUsageAsync()
       pdfMushafRepository.refreshOfflineDownloadedIds()
       audioCacheManager.refreshDownloadedKeys(force = true)
       tafsirRegistryRepository.refreshLocalDownloadsSnapshot()
+    }
+  }
+
+  fun setHotCacheMaxBytes(maxBytes: Long) {
+    viewModelScope.launch {
+      preferences.setHotCacheMaxBytes(maxBytes)
+      localHotCacheManager.setMaxBytes(maxBytes)
+    }
+  }
+
+  fun clearLocalHotCache() {
+    viewModelScope.launch {
+      localHotCacheManager.clearAllCachedCopies()
+      storageLocationManager.cleanupSafPdfTempForMushaf(null)
     }
   }
 

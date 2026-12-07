@@ -191,6 +191,10 @@ fun SettingsSheet(
   onConfirmDeleteMigratedSources: () -> Unit = {},
   onKeepMigratedSources: () -> Unit = {},
   onDismissStorageMigrationStatus: () -> Unit = {},
+  hotCacheMaxBytes: Long = com.example.data.prefs.ReaderPreferences.HOT_CACHE_1_GB,
+  hotCacheUsageBytes: Long = 0L,
+  onSetHotCacheMaxBytes: (Long) -> Unit = {},
+  onClearLocalHotCache: () -> Unit = {},
 ) {
   BackHandler(onBack = onDismiss)
   val context = LocalContext.current
@@ -795,6 +799,10 @@ fun SettingsSheet(
             onConfirmDeleteMigratedSources = onConfirmDeleteMigratedSources,
             onKeepMigratedSources = onKeepMigratedSources,
             onDismissStorageMigrationStatus = onDismissStorageMigrationStatus,
+            hotCacheMaxBytes = hotCacheMaxBytes,
+            hotCacheUsageBytes = hotCacheUsageBytes,
+            onSetHotCacheMaxBytes = onSetHotCacheMaxBytes,
+            onClearLocalHotCache = onClearLocalHotCache,
           )
         }
       }

@@ -120,8 +120,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.audio.Mp3QuranRiwayaInfo
 import com.example.data.audio.RecitationRange
 import com.example.data.audio.ReciterMoshafStyle
+import com.example.data.audio.ReciterStorageSummary
 import com.example.data.audio.VerifiedReciter
 import com.example.data.prayer.PrayerAlarmConfig
 import com.example.data.prayer.PrayerAlarmMode
@@ -146,6 +148,7 @@ import com.example.ui.components.MuadhinPickerSheet
 import com.example.ui.components.MushafPageFrame
 import com.example.ui.components.MushafSelectorScreen
 import com.example.ui.components.MushafsManagerScreen
+import com.example.ui.components.OtherRiwayaChooserSheet
 import com.example.ui.components.PageSelectionRootRect
 import com.example.ui.components.PlaybackControlSheet
 import com.example.ui.components.PrayerHomeScreen
@@ -165,6 +168,7 @@ import com.example.ui.navigation.QabasatSideNavigationRail
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatNightGold
 import com.example.update.AppUpdateState
+import com.example.viewmodel.OtherRiwayaChooserUiState
 import com.example.viewmodel.PageLoadState
 import com.example.viewmodel.PrayerTimesViewModel
 import com.example.viewmodel.QabasatViewModel
@@ -232,11 +236,19 @@ private fun ReaderScreenContent(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val downloadedKeys by viewModel.downloadedAudioKeys.collectAsStateWithLifecycle()
   val downloadProgress by viewModel.audioDownloadProgress.collectAsStateWithLifecycle()
+  val audioReciterSummaries by viewModel.audioReciterSummaries.collectAsStateWithLifecycle()
+  val otherRiwayaChooserState by viewModel.otherRiwayaChooserState.collectAsStateWithLifecycle()
   val activeVerseState: State<String?> = viewModel.activePlayingVerseKeyFlow.collectAsStateWithLifecycle()
   val selectedVerseKeysState: State<Set<String>> = viewModel.selectedVerseKeysFlow.collectAsStateWithLifecycle()
   val insightsState by viewModel.verseInsightsState.collectAsStateWithLifecycle()
   val isInsightsOpen = insightsState !is VerseInsightsUiState.Hidden
-  val activePlayingVerseKeyProvider = remember(activeVerseState) { { activeVerseState.value } }
+  val activePlayingVerseKeyProvider = remember(activeVerseState, uiState.activeMushafHasPageToAyahMapping) {
+    if (uiState.activeMushafHasPageToAyahMapping) {
+      { activeVerseState.value }
+    } else {
+      { null }
+    }
+  }
   val selectedVerseKeysProvider = remember(selectedVerseKeysState) { { selectedVerseKeysState.value } }
   val selectedVerseKeys = selectedVerseKeysState.value
 
@@ -736,6 +748,16 @@ private fun ReaderScreenContent(
                 isLoading = uiState.recitersLoading,
                 errorMessage = uiState.recitersError,
                 isPdfMode = uiState.activeMushafIsPdf,
+                isListeningOtherRiwaya = uiState.isListeningOtherRiwaya,
+                activeOtherRiwayaName = uiState.activeOtherRiwayaName,
+                mushafHasOwnReciters = uiState.mushafHasOwnReciters,
+                onOpenOtherRiwaya = remember(viewModel) {
+                  {
+                    showCompactReciterPopup = false
+                    viewModel.openOtherRiwayaChooser()
+                  }
+                },
+                onReturnToMushafReciter = remember(viewModel) { { viewModel.returnToMushafReciter() } },
                 onRetryLoad = remember(viewModel) { { viewModel.retryLoadReciters() } },
                 onSelectReciter = remember(viewModel) { { reciter -> viewModel.selectReciter(reciter) } },
                 onSelectReciterStyle = remember(viewModel) { { reciter, style -> viewModel.selectReciterStyle(reciter, style) } },
@@ -745,6 +767,10 @@ private fun ReaderScreenContent(
             CompactDockedAudioPlayerHost(
               audioStateFlow = viewModel.audioState,
               isReciterPopupOpen = showCompactReciterPopup,
+              isListeningOtherRiwaya = uiState.isListeningOtherRiwaya,
+              activeOtherRiwayaName = uiState.activeOtherRiwayaName,
+              mushafHasOwnReciters = uiState.mushafHasOwnReciters,
+              onReturnToMushafReciter = remember(viewModel) { { viewModel.returnToMushafReciter() } },
               onToggleReciterPopup = remember { { showCompactReciterPopup = !showCompactReciterPopup } },
               onExpandFullSheet = remember {
                 {
@@ -988,6 +1014,10 @@ private fun ReaderScreenContent(
           isIndexOpen = false
           isHomeOpen = true
         },
+        isListeningOtherRiwaya = uiState.isListeningOtherRiwaya,
+        activeOtherRiwayaName = uiState.activeOtherRiwayaName,
+        mushafHasOwnReciters = uiState.mushafHasOwnReciters,
+        onReturnToMushafReciter = { viewModel.returnToMushafReciter() },
       )
     }
 
@@ -1002,6 +1032,15 @@ private fun ReaderScreenContent(
           errorMessage = uiState.recitersError,
           mode = AudioPickerSheetMode.RECITERS_ONLY,
           isPdfMode = uiState.activeMushafIsPdf,
+          reciterSummaries = audioReciterSummaries,
+          isListeningOtherRiwaya = uiState.isListeningOtherRiwaya,
+          activeOtherRiwayaName = uiState.activeOtherRiwayaName,
+          mushafHasOwnReciters = uiState.mushafHasOwnReciters,
+          onOpenOtherRiwaya = {
+            activeAudioSheet = null
+            viewModel.openOtherRiwayaChooser()
+          },
+          onReturnToMushafReciter = { viewModel.returnToMushafReciter() },
           onRetryLoad = { viewModel.retryLoadReciters() },
           onSelectReciter = { reciter -> viewModel.selectReciter(reciter) },
           onSelectReciterStyle = { reciter, style -> viewModel.selectReciterStyle(reciter, style) },
@@ -1035,6 +1074,14 @@ private fun ReaderScreenContent(
           surahs = uiState.surahs,
           isPdfMode = uiState.activeMushafIsPdf,
           recitersEmptyForRiwaya = recitersEmptyForRiwaya,
+          isListeningOtherRiwaya = uiState.isListeningOtherRiwaya,
+          activeOtherRiwayaName = uiState.activeOtherRiwayaName,
+          mushafHasOwnReciters = uiState.mushafHasOwnReciters,
+          onOpenOtherRiwaya = {
+            activeAudioSheet = null
+            viewModel.openOtherRiwayaChooser()
+          },
+          onReturnToMushafReciter = { viewModel.returnToMushafReciter() },
           onTogglePlayPause = remember(viewModel) { { viewModel.playbackController.togglePlayPause() } },
           onSeekTo = remember(viewModel) { { pos -> viewModel.playbackController.seekTo(pos) } },
           onSeekDelta = remember(viewModel) { { delta -> viewModel.playbackController.seekByDelta(delta) } },
@@ -1061,6 +1108,37 @@ private fun ReaderScreenContent(
       }
 
       null -> Unit
+    }
+
+    if (otherRiwayaChooserState.isVisible) {
+      val currentAudioState by viewModel.audioState.collectAsStateWithLifecycle()
+      OtherRiwayaChooserSheet(
+        state = otherRiwayaChooserState,
+        activeReciter = currentAudioState.currentReciter,
+        reciterSummaries = audioReciterSummaries,
+        onRetryRiwayat = { viewModel.loadOtherRiwayatCatalog(forceRefresh = true) },
+        onSelectRiwaya = { riwaya -> viewModel.selectChooserRiwaya(riwaya) },
+        onRetryReciters = {
+          otherRiwayaChooserState.selectedRiwaya?.let { r ->
+            viewModel.selectChooserRiwaya(r, forceRefresh = true)
+          }
+        },
+        onBackToRiwayat = { viewModel.clearChooserRiwaya() },
+        onSelectReciter = { reciter ->
+          viewModel.selectOtherRiwayaReciter(reciter)
+          isCompactPlayerDocked = true
+        },
+        onSelectReciterStyle = { reciter, style ->
+          viewModel.selectOtherRiwayaReciterStyle(reciter, style)
+          isCompactPlayerDocked = true
+        },
+        onOpenReciterDownloads = { reciter ->
+          viewModel.dismissOtherRiwayaChooser()
+          viewModel.ensureAllDownloadableRecitersLoaded()
+          downloadReciterKey = reciter.key
+        },
+        onDismiss = { viewModel.dismissOtherRiwayaChooser() },
+      )
     }
 
     if (showSettingsSheet) {
@@ -1924,6 +2002,8 @@ private fun ReaderSettingsHost(
   val reciterSummaries by viewModel.audioReciterSummaries.collectAsStateWithLifecycle()
   val audioTransferStates by viewModel.audioTransferStates.collectAsStateWithLifecycle()
   val storageState by viewModel.storageState.collectAsStateWithLifecycle()
+  val hotCacheMaxBytes by viewModel.hotCacheMaxBytesState.collectAsStateWithLifecycle()
+  val hotCacheUsageBytes by viewModel.hotCacheUsageBytes.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     viewModel.ensureAllDownloadableRecitersLoaded()
@@ -1995,6 +2075,10 @@ private fun ReaderSettingsHost(
     onConfirmDeleteMigratedSources = { viewModel.confirmDeleteMigratedSources() },
     onKeepMigratedSources = { viewModel.keepMigratedSources() },
     onDismissStorageMigrationStatus = { viewModel.dismissStorageMigrationStatus() },
+    hotCacheMaxBytes = hotCacheMaxBytes,
+    hotCacheUsageBytes = hotCacheUsageBytes,
+    onSetHotCacheMaxBytes = { bytes -> viewModel.setHotCacheMaxBytes(bytes) },
+    onClearLocalHotCache = { viewModel.clearLocalHotCache() },
   )
 }
 
@@ -2344,6 +2428,10 @@ private fun ReaderBottomAudioButtonsHost(
 private fun CompactDockedAudioPlayerHost(
   audioStateFlow: StateFlow<AudioPlaybackUiState>,
   isReciterPopupOpen: Boolean,
+  isListeningOtherRiwaya: Boolean,
+  activeOtherRiwayaName: String?,
+  mushafHasOwnReciters: Boolean,
+  onReturnToMushafReciter: () -> Unit,
   onToggleReciterPopup: () -> Unit,
   onExpandFullSheet: () -> Unit,
   onTogglePlayPause: () -> Unit,
@@ -2367,6 +2455,10 @@ private fun CompactDockedAudioPlayerHost(
     onPrevSurah = onPrevSurah,
     onCycleSpeed = { onCycleSpeed(audioState.playbackSpeed) },
     modifier = modifier,
+    isListeningOtherRiwaya = isListeningOtherRiwaya,
+    activeOtherRiwayaName = activeOtherRiwayaName,
+    mushafHasOwnReciters = mushafHasOwnReciters,
+    onReturnToMushafReciter = onReturnToMushafReciter,
   )
 }
 
@@ -2378,6 +2470,11 @@ private fun CompactRecitersPopupHost(
   isLoading: Boolean,
   errorMessage: String?,
   isPdfMode: Boolean,
+  isListeningOtherRiwaya: Boolean,
+  activeOtherRiwayaName: String?,
+  mushafHasOwnReciters: Boolean,
+  onOpenOtherRiwaya: () -> Unit,
+  onReturnToMushafReciter: () -> Unit,
   onRetryLoad: () -> Unit,
   onSelectReciter: (VerifiedReciter) -> Unit,
   onSelectReciterStyle: (VerifiedReciter, ReciterMoshafStyle) -> Unit,
@@ -2400,6 +2497,11 @@ private fun CompactRecitersPopupHost(
     onDismiss = onDismiss,
     modifier = modifier,
     onSelectReciterStyle = onSelectReciterStyle,
+    isListeningOtherRiwaya = isListeningOtherRiwaya,
+    activeOtherRiwayaName = activeOtherRiwayaName,
+    mushafHasOwnReciters = mushafHasOwnReciters,
+    onOpenOtherRiwaya = onOpenOtherRiwaya,
+    onReturnToMushafReciter = onReturnToMushafReciter,
   )
 }
 
@@ -2409,6 +2511,11 @@ private fun ReaderPlaybackSheetHost(
   surahs: List<SurahMeta>,
   isPdfMode: Boolean,
   recitersEmptyForRiwaya: Boolean,
+  isListeningOtherRiwaya: Boolean,
+  activeOtherRiwayaName: String?,
+  mushafHasOwnReciters: Boolean,
+  onOpenOtherRiwaya: () -> Unit,
+  onReturnToMushafReciter: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onSeekTo: (Long) -> Unit,
   onSeekDelta: (Long) -> Unit,
@@ -2438,6 +2545,11 @@ private fun ReaderPlaybackSheetHost(
     onPlaybackStarted = onPlaybackStarted,
     isPdfMode = isPdfMode,
     recitersEmptyForRiwaya = recitersEmptyForRiwaya,
+    isListeningOtherRiwaya = isListeningOtherRiwaya,
+    activeOtherRiwayaName = activeOtherRiwayaName,
+    mushafHasOwnReciters = mushafHasOwnReciters,
+    onOpenOtherRiwaya = onOpenOtherRiwaya,
+    onReturnToMushafReciter = onReturnToMushafReciter,
   )
 }
 
@@ -2451,6 +2563,12 @@ private fun ReaderReciterPickerHost(
   errorMessage: String?,
   mode: AudioPickerSheetMode,
   isPdfMode: Boolean,
+  reciterSummaries: Map<String, ReciterStorageSummary>,
+  isListeningOtherRiwaya: Boolean,
+  activeOtherRiwayaName: String?,
+  mushafHasOwnReciters: Boolean,
+  onOpenOtherRiwaya: () -> Unit,
+  onReturnToMushafReciter: () -> Unit,
   onRetryLoad: () -> Unit,
   onSelectReciter: (VerifiedReciter) -> Unit,
   onSelectReciterStyle: (VerifiedReciter, ReciterMoshafStyle) -> Unit,
@@ -2480,6 +2598,12 @@ private fun ReaderReciterPickerHost(
     onRetryLoad = onRetryLoad,
     onSelectReciterStyle = onSelectReciterStyle,
     onOpenReciterDownloads = onOpenReciterDownloads,
+    reciterSummaries = reciterSummaries,
+    isListeningOtherRiwaya = isListeningOtherRiwaya,
+    activeOtherRiwayaName = activeOtherRiwayaName,
+    mushafHasOwnReciters = mushafHasOwnReciters,
+    onOpenOtherRiwaya = onOpenOtherRiwaya,
+    onReturnToMushafReciter = onReturnToMushafReciter,
   )
 }
 
