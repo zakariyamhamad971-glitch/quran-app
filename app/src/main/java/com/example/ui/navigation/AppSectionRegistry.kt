@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mosque
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -71,6 +73,13 @@ enum class AppSection(
     testTag = "nav_tab_qibla",
     selectedIcon = Icons.Filled.Explore,
     unselectedIcon = Icons.Outlined.Explore,
+  ),
+  ADHKAR(
+    route = "adhkar",
+    labelAr = "الأذكار",
+    testTag = "nav_tab_adhkar",
+    selectedIcon = Icons.Filled.AutoAwesome,
+    unselectedIcon = Icons.Outlined.AutoAwesome,
   ),
   ALARMS(
     route = "alarms",
@@ -137,7 +146,7 @@ fun QabasatBottomNavigationBar(
               text = section.labelAr,
               style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
               ),
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,

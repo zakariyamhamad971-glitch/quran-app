@@ -523,6 +523,7 @@ fun CreditsAndIntegrityDialog(
   assetHashes: List<AssetHashStatus>,
   tajweedRenderPathLabel: String = "",
   androidApiLevelText: String = "",
+  extraAdhkarCredit: CreditSourceInfo? = null,
   onDismiss: () -> Unit,
 ) {
   AlertDialog(
@@ -627,7 +628,14 @@ fun CreditsAndIntegrityDialog(
             }
           }
         }
-        for (src in credits) {
+        val allCredits = remember(credits, extraAdhkarCredit) {
+          if (extraAdhkarCredit != null && credits.none { it.id == extraAdhkarCredit.id }) {
+            credits + extraAdhkarCredit
+          } else {
+            credits
+          }
+        }
+        for (src in allCredits) {
           Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
             shape = RoundedCornerShape(10.dp),

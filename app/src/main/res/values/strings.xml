@@ -53,6 +53,7 @@
     <string name="nav_prayers">المواقيت</string>
     <string name="nav_quran">المصحف</string>
     <string name="nav_qibla">القبلة</string>
+    <string name="nav_adhkar">الأذكار</string>
     <string name="nav_alarms">المنبهات</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="custom_adhans_section_title">أذاني</string>
