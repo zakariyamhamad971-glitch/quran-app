@@ -2,27 +2,42 @@ package com.example.data.adhkar
 
 import androidx.compose.runtime.Immutable
 
-enum class AdhkarDisplayLanguage(val labelAr: String) {
-  ARABIC_ONLY("عربي فقط"),
-  ARABIC_AND_ENGLISH("عربي + إنجليزي"),
-  ENGLISH_ONLY("إنجليزي فقط"),
+enum class AdhkarPeriod(val labelAr: String, val badgeAr: String) {
+  MORNING(labelAr = "أذكار الصباح", badgeAr = "من الفجر حتى العصر"),
+  EVENING(labelAr = "أذكار المساء", badgeAr = "من العصر حتى الفجر"),
 }
+
+@Immutable
+data class AdhkarExtraSource(
+  val id: String,
+  val titleAr: String,
+  val url: String = "",
+  val license: String = "",
+  val appliesTo: List<String> = emptyList(),
+)
 
 @Immutable
 data class AdhkarGroup(
   val id: String,
   val titleAr: String,
   val order: Int,
+  val icon: String? = null,
 )
 
 @Immutable
 data class AdhkarItem(
   val id: String,
   val textAr: String,
-  val count: Int,
+  val count: Int = 1,
   val countAuto: Boolean = true,
+  val countDescAr: String? = null,
+  val countDescEn: String? = null,
   val countHintAr: String? = null,
   val countConditionAr: String? = null,
+  val virtueAr: String? = null,
+  val virtueEn: String? = null,
+  val sourceRefAr: String? = null,
+  val sourceRefEn: String? = null,
   val kind: String = "adhkar",
   val footnotesAr: List<String> = emptyList(),
   val textEn: String? = null,
@@ -34,6 +49,12 @@ data class AdhkarItem(
 
   val defaultTargetCount: Int
     get() = if (isInfoOnly) 0 else count.coerceAtLeast(1)
+
+  val hasVirtue: Boolean
+    get() = !virtueAr.isNullOrBlank() || !virtueEn.isNullOrBlank()
+
+  val hasSourceRef: Boolean
+    get() = !sourceRefAr.isNullOrBlank() || !sourceRefEn.isNullOrBlank()
 }
 
 @Immutable
@@ -44,6 +65,9 @@ data class AdhkarCategory(
   val titleAr: String,
   val kind: String = "adhkar",
   val notesAr: List<String> = emptyList(),
+  val dataset: String? = null,
+  val hidden: Boolean = false,
+  val replacedBy: List<String> = emptyList(),
   val items: List<AdhkarItem> = emptyList(),
   val isUserAdded: Boolean = false,
 ) {
@@ -60,11 +84,20 @@ data class AdhkarCatalog(
   val source: String,
   val sourceUrl: String,
   val license: String,
+  val extraSources: List<AdhkarExtraSource> = emptyList(),
   val groups: List<AdhkarGroup>,
   val categories: List<AdhkarCategory>,
 ) {
+  val visibleCategories: List<AdhkarCategory> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    categories.filter { !it.hidden }.sortedBy { it.order }
+  }
+
   val hasEnglishContent: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-    categories.any { cat -> cat.items.any { !it.textEn.isNullOrBlank() } }
+    visibleCategories.any { cat -> cat.items.any { !it.textEn.isNullOrBlank() || !it.translit.isNullOrBlank() } }
+  }
+
+  fun findVisibleCategory(categoryId: String): AdhkarCategory? {
+    return visibleCategories.firstOrNull { it.id == categoryId }
   }
 }
 
@@ -75,7 +108,7 @@ data class AdhkarSettingsState(
   val autoAdvanceOnComplete: Boolean = true,
   val dailyResetEnabled: Boolean = true,
   val keepScreenOn: Boolean = true,
-  val displayLanguage: AdhkarDisplayLanguage = AdhkarDisplayLanguage.ARABIC_ONLY,
+  val showEnglishAndTransliteration: Boolean = true,
   val isListViewMode: Boolean = false,
 )
 

@@ -6,8 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.adhkar.AdhkarCatalog
 import com.example.data.adhkar.AdhkarCategory
-import com.example.data.adhkar.AdhkarDisplayLanguage
 import com.example.data.adhkar.AdhkarItem
+import com.example.data.adhkar.AdhkarPeriod
 import com.example.data.adhkar.AdhkarPreferences
 import com.example.data.adhkar.AdhkarRepository
 import com.example.data.adhkar.AdhkarSearchHit
@@ -16,6 +16,7 @@ import com.example.data.adhkar.AdhkarSettingsState
 import com.example.data.adhkar.CategoryProgressSummary
 import com.example.data.adhkar.GroupProgressSummary
 import com.example.data.adhkar.PersistedAdhkarState
+import com.example.data.prayer.DailyPrayerTimesRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 @Immutable
 data class FavoriteDhikrEntry(
@@ -48,17 +50,19 @@ data class AdhkarUiState(
   val favoriteCategories: List<AdhkarCategory> = emptyList(),
   val favoriteItems: List<FavoriteDhikrEntry> = emptyList(),
   val lastOpenedCategory: AdhkarCategory? = null,
+  val morningCategory: AdhkarCategory? = null,
+  val eveningCategory: AdhkarCategory? = null,
 ) {
   val settings: AdhkarSettingsState get() = persisted.settings
   val hasEnglishContent: Boolean get() = catalog?.hasEnglishContent == true
 
   fun findCategoryById(categoryId: String): AdhkarCategory? {
-    return catalog?.categories?.firstOrNull { it.id == categoryId }
+    return catalog?.findVisibleCategory(categoryId)
       ?: userCategories.firstOrNull { it.id == categoryId }
   }
 
   fun categoriesForGroup(groupId: String): List<AdhkarCategory> {
-    return catalog?.categories?.filter { it.groupId == groupId }.orEmpty()
+    return catalog?.visibleCategories?.filter { it.groupId == groupId }.orEmpty()
   }
 
   fun effectiveTargetFor(item: AdhkarItem): Int {
@@ -102,7 +106,7 @@ class AdhkarViewModel @JvmOverloads constructor(
   private val searchHitsState = MutableStateFlow<List<AdhkarSearchHit>>(emptyList())
   private val searchingState = MutableStateFlow(false)
 
-  private var initializedOnOpen = false
+  private var startedVersionCheck = false
   private var fetchJob: Job? = null
   private var searchJob: Job? = null
 
@@ -166,12 +170,21 @@ class AdhkarViewModel @JvmOverloads constructor(
     }
   }
 
+  /**
+   * Called once on app startup to check for an updated adhkar.json version in background.
+   */
+  fun onAppStarted() {
+    if (startedVersionCheck) return
+    startedVersionCheck = true
+    refreshCatalog(forceCheck = false)
+  }
+
   fun onAdhkarSectionOpened() {
     viewModelScope.launch {
       preferences.ensureDailyResetIfNeeded()
     }
-    if (!initializedOnOpen || (catalogState.value == null && fetchJob?.isActive != true)) {
-      initializedOnOpen = true
+    if (!startedVersionCheck || (catalogState.value == null && fetchJob?.isActive != true)) {
+      startedVersionCheck = true
       refreshCatalog(forceCheck = true)
     }
   }
@@ -212,7 +225,7 @@ class AdhkarViewModel @JvmOverloads constructor(
       }.onFailure { err ->
         if (cached == null && catalogState.value == null) {
           errorState.value = err.message?.takeIf { it.isNotBlank() }
-            ?: "تعذر تحميل الأذكار، تحقق من الاتصال وحاول مجدداً"
+            ?: "اتصل بالإنترنت مرة واحدة لتحميل الأذكار."
         }
       }
       loadingState.value = false
@@ -375,8 +388,8 @@ class AdhkarViewModel @JvmOverloads constructor(
     viewModelScope.launch { preferences.setKeepScreenOn(enabled) }
   }
 
-  fun setDisplayLanguage(language: AdhkarDisplayLanguage) {
-    viewModelScope.launch { preferences.setDisplayLanguage(language) }
+  fun setShowEnglishAndTransliteration(enabled: Boolean) {
+    viewModelScope.launch { preferences.setShowEnglishAndTransliteration(enabled) }
   }
 
   fun setListViewMode(isList: Boolean) {
@@ -387,7 +400,8 @@ class AdhkarViewModel @JvmOverloads constructor(
     val catalog = core.catalog
     val userCats = core.userCategories
     val persisted = core.persisted
-    val allCategories = (catalog?.categories.orEmpty()) + userCats
+    val visibleCatalogCats = catalog?.visibleCategories.orEmpty()
+    val allCategories = visibleCatalogCats + userCats
 
     val categoryProgress = LinkedHashMap<String, CategoryProgressSummary>(allCategories.size)
     for (cat in allCategories) {
@@ -411,7 +425,7 @@ class AdhkarViewModel @JvmOverloads constructor(
 
     val groupProgress = LinkedHashMap<String, GroupProgressSummary>()
     if (catalog != null) {
-      val catsByGroup = catalog.categories.groupBy { it.groupId }
+      val catsByGroup = visibleCatalogCats.groupBy { it.groupId }
       for (group in catalog.groups) {
         val cats = catsByGroup[group.id].orEmpty()
         var totalItems = 0
@@ -448,6 +462,9 @@ class AdhkarViewModel @JvmOverloads constructor(
       allCategories.firstOrNull { it.id == lastId }
     }
 
+    val morningCat = visibleCatalogCats.firstOrNull { it.id == "morning" }
+    val eveningCat = visibleCatalogCats.firstOrNull { it.id == "evening" }
+
     return AdhkarUiState(
       isLoading = core.isLoading,
       isRefreshing = core.isRefreshing,
@@ -463,10 +480,31 @@ class AdhkarViewModel @JvmOverloads constructor(
       favoriteCategories = favCategories,
       favoriteItems = favItems,
       lastOpenedCategory = lastOpened,
+      morningCategory = morningCat,
+      eveningCategory = eveningCat,
     )
   }
 
   companion object {
+    /**
+     * Automatic Morning/Evening switching using the app's existing prayer times:
+     * - MORNING: from Fajr until Asr (`fajrEpochMs <= nowEpochMs < asrEpochMs`)
+     * - EVENING: from Asr until next Fajr (`nowEpochMs >= asrEpochMs` or `nowEpochMs < fajrEpochMs`)
+     * When prayer record is not yet available (no location set), falls back cleanly to local hour 4..14.
+     */
+    fun resolveAutomaticPeriod(
+      todayRecord: DailyPrayerTimesRecord?,
+      nowEpochMs: Long = System.currentTimeMillis(),
+    ): AdhkarPeriod {
+      if (todayRecord != null) {
+        val isMorning = nowEpochMs >= todayRecord.fajrEpochMs && nowEpochMs < todayRecord.asrEpochMs
+        return if (isMorning) AdhkarPeriod.MORNING else AdhkarPeriod.EVENING
+      }
+      val cal = Calendar.getInstance().apply { timeInMillis = nowEpochMs }
+      val hour = cal.get(Calendar.HOUR_OF_DAY)
+      return if (hour in 4..14) AdhkarPeriod.MORNING else AdhkarPeriod.EVENING
+    }
+
     internal fun performSearch(
       rawQuery: String,
       catalog: AdhkarCatalog?,
@@ -476,7 +514,7 @@ class AdhkarViewModel @JvmOverloads constructor(
       if (normQuery.isEmpty()) return emptyList()
 
       val groupTitles = catalog?.groups?.associate { it.id to it.titleAr }.orEmpty()
-      val allCategories = (catalog?.categories.orEmpty()) + userCategories
+      val allCategories = (catalog?.visibleCategories.orEmpty()) + userCategories
       val out = ArrayList<AdhkarSearchHit>()
 
       for (cat in allCategories) {
@@ -489,7 +527,8 @@ class AdhkarViewModel @JvmOverloads constructor(
         var addedItemMatch = false
         for (item in cat.items) {
           val textMatch = AdhkarSearchNormalizer.normalizeForSearch(item.textAr).contains(normQuery) ||
-            (!item.textEn.isNullOrBlank() && AdhkarSearchNormalizer.normalizeForSearch(item.textEn).contains(normQuery))
+            (!item.textEn.isNullOrBlank() && AdhkarSearchNormalizer.normalizeForSearch(item.textEn).contains(normQuery)) ||
+            (!item.translit.isNullOrBlank() && AdhkarSearchNormalizer.normalizeForSearch(item.translit).contains(normQuery))
           if (textMatch) {
             out += AdhkarSearchHit(
               category = cat,

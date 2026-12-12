@@ -4,6 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -48,11 +53,14 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +75,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,12 +93,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,14 +106,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.adhkar.AdhkarCategory
-import com.example.data.adhkar.AdhkarDisplayLanguage
 import com.example.data.adhkar.AdhkarItem
 import com.example.ui.theme.AmiriFontFamily
-import com.example.ui.theme.QabasatGold
 import com.example.ui.theme.QabasatNightGold
 import com.example.viewmodel.AdhkarUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,6 +122,7 @@ fun AdhkarCategoryScreen(
   initialItemId: String? = null,
   onBack: () -> Unit,
   onOpenSettings: () -> Unit,
+  onFontSizeChange: (Float) -> Unit,
   onToggleCategoryFavorite: (String) -> Unit,
   onToggleListViewMode: (Boolean) -> Unit,
   onTapCounter: (item: AdhkarItem, onCompleted: () -> Unit) -> Unit,
@@ -140,6 +149,9 @@ fun AdhkarCategoryScreen(
     else items.indexOfFirst { it.id == initialItemId }.coerceAtLeast(0)
   }
 
+  var showTextSizeBar by remember { mutableStateOf(false) }
+  var virtueSheetItem by remember { mutableStateOf<AdhkarItem?>(null) }
+  var sourceSheetItem by remember { mutableStateOf<AdhkarItem?>(null) }
   var editingTargetItem by remember { mutableStateOf<AdhkarItem?>(null) }
   var showAddUserItemDialog by remember { mutableStateOf(false) }
   var editingUserItem by remember { mutableStateOf<AdhkarItem?>(null) }
@@ -212,6 +224,18 @@ fun AdhkarCategoryScreen(
               },
               actions = {
                 IconButton(
+                  onClick = { showTextSizeBar = !showTextSizeBar },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("adhkar_text_size_toggle"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.TextFields,
+                    contentDescription = "حجم الخط",
+                    tint = if (showTextSizeBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                IconButton(
                   onClick = { onToggleListViewMode(!isListMode) },
                   modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -252,6 +276,50 @@ fun AdhkarCategoryScreen(
                 containerColor = MaterialTheme.colorScheme.surface,
               ),
             )
+
+            AnimatedVisibility(visible = showTextSizeBar) {
+              Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("adhkar_inline_text_size_bar"),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  IconButton(
+                    onClick = { onFontSizeChange((uiState.settings.fontSizeSp - 2f).coerceAtLeast(16f)) },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                  ) {
+                    Icon(Icons.Filled.Remove, contentDescription = "تصغير الخط")
+                  }
+                  Slider(
+                    value = uiState.settings.fontSizeSp,
+                    onValueChange = onFontSizeChange,
+                    valueRange = 16f..36f,
+                    steps = 9,
+                    modifier = Modifier.weight(1f),
+                  )
+                  IconButton(
+                    onClick = { onFontSizeChange((uiState.settings.fontSizeSp + 2f).coerceAtMost(36f)) },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                  ) {
+                    Icon(Icons.Filled.Add, contentDescription = "تكبير الخط")
+                  }
+                  Text(
+                    text = "${uiState.settings.fontSizeSp.roundToInt()}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+            }
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
           }
         },
@@ -335,7 +403,6 @@ fun AdhkarCategoryScreen(
                   .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                // Top pager status strip: "n / total" + progress dots + prev/next arrows
                 PagerNavigationHeader(
                   currentIndex = pagerState.currentPage,
                   totalCount = items.size,
@@ -373,6 +440,9 @@ fun AdhkarCategoryScreen(
                           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         onTapCounter(item) {
+                          if (uiState.settings.hapticOnTap) {
+                            triggerCompletionVibration(context, haptic)
+                          }
                           if (uiState.settings.autoAdvanceOnComplete && pageIdx < items.lastIndex) {
                             coroutineScope.launch {
                               delay(320L)
@@ -383,6 +453,8 @@ fun AdhkarCategoryScreen(
                           }
                         }
                       },
+                      onOpenVirtue = if (item.hasVirtue) { { virtueSheetItem = item } } else null,
+                      onOpenSource = if (item.hasSourceRef) { { sourceSheetItem = item } } else null,
                       onCopy = { copyDhikrText(context, item.textAr) },
                       onShare = { shareDhikrText(context, category.titleAr, item.textAr) },
                       onToggleFavorite = { onToggleItemFavorite(item.id) },
@@ -428,8 +500,20 @@ fun AdhkarCategoryScreen(
                       if (uiState.settings.hapticOnTap) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                       }
-                      onTapCounter(item) {}
+                      onTapCounter(item) {
+                        if (uiState.settings.hapticOnTap) {
+                          triggerCompletionVibration(context, haptic)
+                        }
+                        if (uiState.settings.autoAdvanceOnComplete && idx < items.lastIndex) {
+                          coroutineScope.launch {
+                            delay(280L)
+                            listState.animateScrollToItem(idx + 1)
+                          }
+                        }
+                      }
                     },
+                    onOpenVirtue = if (item.hasVirtue) { { virtueSheetItem = item } } else null,
+                    onOpenSource = if (item.hasSourceRef) { { sourceSheetItem = item } } else null,
                     onCopy = { copyDhikrText(context, item.textAr) },
                     onShare = { shareDhikrText(context, category.titleAr, item.textAr) },
                     onToggleFavorite = { onToggleItemFavorite(item.id) },
@@ -451,6 +535,22 @@ fun AdhkarCategoryScreen(
         }
       }
     }
+  }
+
+  virtueSheetItem?.let { item ->
+    AdhkarVirtueBottomSheet(
+      item = item,
+      showEnglish = uiState.settings.showEnglishAndTransliteration,
+      onDismiss = { virtueSheetItem = null },
+    )
+  }
+
+  sourceSheetItem?.let { item ->
+    AdhkarSourceBottomSheet(
+      item = item,
+      showEnglish = uiState.settings.showEnglishAndTransliteration,
+      onDismiss = { sourceSheetItem = null },
+    )
   }
 
   editingTargetItem?.let { targetItem ->
@@ -555,7 +655,6 @@ private fun PagerNavigationHeader(
         )
       }
 
-      // Progress dots (windowed up to 9 dots if many items)
       val maxDots = 9
       val startDot = if (totalCount <= maxDots) 0
       else (currentIndex - maxDots / 2).coerceIn(0, totalCount - maxDots)
@@ -600,6 +699,8 @@ private fun DhikrCard(
   uiState: AdhkarUiState,
   cardIndexLabel: String,
   onTapCounter: () -> Unit,
+  onOpenVirtue: (() -> Unit)?,
+  onOpenSource: (() -> Unit)?,
   onCopy: () -> Unit,
   onShare: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -612,18 +713,25 @@ private fun DhikrCard(
   val isInfo = item.isInfoOnly
   val remaining = uiState.remainingCountFor(item)
   val effectiveTarget = uiState.effectiveTargetFor(item)
+  val completedTaps = uiState.completedTapsFor(item.id)
   val isCustomTarget = uiState.isCustomTargetFor(item)
   val isCompleted = uiState.isItemCompleted(item)
+  val showEnglishAndTranslit = uiState.settings.showEnglishAndTransliteration
   var menuExpanded by remember { mutableStateOf(false) }
 
-  val cardBorderColor = when {
-    isCompleted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-    else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+  val cardBorderColor = if (isCompleted) {
+    MaterialTheme.colorScheme.primary.copy(alpha = 0.58f)
+  } else {
+    MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
   }
 
   Surface(
     shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    color = if (isCompleted) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+    } else {
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    },
     border = BorderStroke(1.dp, cardBorderColor),
     modifier = Modifier
       .fillMaxWidth()
@@ -784,47 +892,51 @@ private fun DhikrCard(
         }
       }
 
-      // Main dhikr text (strictly verbatim from JSON)
-      val showEnglish = uiState.hasEnglishContent &&
-        !item.textEn.isNullOrBlank() &&
-        uiState.settings.displayLanguage != AdhkarDisplayLanguage.ARABIC_ONLY
-      val showArabic = !showEnglish || uiState.settings.displayLanguage != AdhkarDisplayLanguage.ENGLISH_ONLY
+      // 1) Arabic text (strictly verbatim from JSON)
+      val fontSize = uiState.settings.fontSizeSp.sp
+      val lineHeight = (uiState.settings.fontSizeSp * 1.7f).sp
+      Text(
+        text = item.textAr,
+        style = MaterialTheme.typography.bodyLarge.copy(
+          fontFamily = AmiriFontFamily,
+          fontSize = fontSize,
+          lineHeight = lineHeight,
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+        textAlign = TextAlign.Start,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("dhikr_text_${item.id}"),
+      )
 
-      if (showArabic) {
-        val fontSize = uiState.settings.fontSizeSp.sp
-        val lineHeight = (uiState.settings.fontSizeSp * 1.7f).sp
-        Text(
-          text = item.textAr,
-          style = MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = AmiriFontFamily,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-          ),
-          color = MaterialTheme.colorScheme.onSurface,
-          textAlign = TextAlign.Start,
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dhikr_text_${item.id}"),
-        )
-      }
-
-      if (showEnglish && !item.textEn.isNullOrBlank()) {
+      // 2) English translation below textAr, then 3) Transliteration below textEn
+      if (showEnglishAndTranslit && (!item.textEn.isNullOrBlank() || !item.translit.isNullOrBlank())) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (!item.textEn.isNullOrBlank()) {
+              Text(
+                text = item.textEn,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("dhikr_text_en_${item.id}"),
+              )
+            }
             if (!item.translit.isNullOrBlank()) {
               Text(
                 text = item.translit,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("dhikr_translit_${item.id}"),
               )
             }
-            Text(
-              text = item.textEn,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.fillMaxWidth(),
-            )
           }
         }
       }
@@ -868,61 +980,127 @@ private fun DhikrCard(
         }
       }
 
-      // Counter or read-only info badge
-      if (isInfo) {
-        Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("dhikr_info_readonly_${item.id}"),
+      // Virtue & Source buttons (hidden completely if field is missing/empty)
+      if (onOpenVirtue != null || onOpenSource != null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Text(
-            text = "نص تعريفي / فضل الذكر",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(vertical = 10.dp),
-          )
+          if (onOpenVirtue != null) {
+            OutlinedButton(
+              onClick = onOpenVirtue,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("dhikr_virtue_btn_${item.id}"),
+            ) {
+              Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("الفضل")
+            }
+          }
+          if (onOpenSource != null) {
+            OutlinedButton(
+              onClick = onOpenSource,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("dhikr_source_btn_${item.id}"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("المصدر")
+            }
+          }
         }
-      } else {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Button(
-            onClick = onTapCounter,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-              containerColor = if (isCompleted) {
-                MaterialTheme.colorScheme.secondaryContainer
-              } else {
-                MaterialTheme.colorScheme.primary
-              },
-              contentColor = if (isCompleted) {
-                MaterialTheme.colorScheme.onSecondaryContainer
-              } else {
-                MaterialTheme.colorScheme.onPrimary
-              },
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 56.dp)
-              .testTag("dhikr_counter_button_${item.id}"),
+      }
+
+      // Counter + repetition description + reset button (completely omitted for kind == "info")
+      if (!isInfo) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          val hasDescAr = !item.countDescAr.isNullOrBlank()
+          val hasDescEn = showEnglishAndTranslit && !item.countDescEn.isNullOrBlank()
+          if (hasDescAr || hasDescEn) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (hasDescAr) {
+                Text(
+                  text = item.countDescAr!!,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              if (hasDescEn) {
+                Text(
+                  text = item.countDescEn!!,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            if (isCompleted) {
-              Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-              Spacer(Modifier.width(8.dp))
-              Text(
-                text = "تم",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-              )
-            } else {
-              Text(
-                text = formatRemainingLabel(remaining),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+            Button(
+              onClick = onTapCounter,
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = if (isCompleted) {
+                  MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                  MaterialTheme.colorScheme.primary
+                },
+                contentColor = if (isCompleted) {
+                  MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onPrimary
+                },
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 54.dp)
+                .testTag("dhikr_counter_button_${item.id}"),
+            ) {
+              if (isCompleted) {
+                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  text = "تم",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+              } else {
+                Text(
+                  text = "$remaining • ${formatRemainingLabel(remaining)}",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+
+            OutlinedButton(
+              onClick = onResetCounter,
+              enabled = completedTaps > 0,
+              shape = RoundedCornerShape(14.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp),
+              modifier = Modifier
+                .heightIn(min = 54.dp)
+                .testTag("dhikr_reset_btn_${item.id}"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.RestartAlt,
+                contentDescription = "تصفير العدّاد",
+                modifier = Modifier.size(20.dp),
               )
             }
           }
@@ -1015,6 +1193,30 @@ private fun formatRemainingLabel(remaining: Int): String {
     2 -> "مرتان"
     in 3..10 -> "$remaining مرات"
     else -> "$remaining مرة"
+  }
+}
+
+private fun triggerCompletionVibration(
+  context: Context,
+  haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+) {
+  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+  runCatching {
+    val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+      vm?.defaultVibrator
+    } else {
+      @Suppress("DEPRECATION")
+      context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
+    if (vibrator?.hasVibrator() == true) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        vibrator.vibrate(VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE))
+      } else {
+        @Suppress("DEPRECATION")
+        vibrator.vibrate(28L)
+      }
+    }
   }
 }
 

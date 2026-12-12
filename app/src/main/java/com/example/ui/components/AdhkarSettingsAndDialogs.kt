@@ -1,29 +1,20 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
@@ -34,7 +25,6 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -68,23 +57,22 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.adhkar.AdhkarCatalog
-import com.example.data.adhkar.AdhkarDisplayLanguage
 import com.example.data.adhkar.AdhkarItem
 import com.example.data.adhkar.AdhkarSettingsState
+import com.example.ui.theme.AmiriFontFamily
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdhkarSettingsSheet(
   settings: AdhkarSettingsState,
-  hasEnglishContent: Boolean,
   catalog: AdhkarCatalog?,
   onFontSizeChange: (Float) -> Unit,
   onHapticChange: (Boolean) -> Unit,
   onAutoAdvanceChange: (Boolean) -> Unit,
   onDailyResetChange: (Boolean) -> Unit,
   onKeepScreenOnChange: (Boolean) -> Unit,
-  onDisplayLanguageChange: (AdhkarDisplayLanguage) -> Unit,
+  onShowEnglishAndTranslitChange: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -173,9 +161,18 @@ fun AdhkarSettingsSheet(
         }
 
         AdhkarSwitchRow(
+          icon = Icons.Filled.Language,
+          title = "إظهار الإنجليزية والنطق الصوتي",
+          subtitle = "عرض الترجمة الإنجليزية والنطق اللاتيني أسفل الذكر عند توفرهما",
+          checked = settings.showEnglishAndTransliteration,
+          onCheckedChange = onShowEnglishAndTranslitChange,
+          testTag = "adhkar_setting_english_translit",
+        )
+
+        AdhkarSwitchRow(
           icon = Icons.Filled.Vibration,
           title = "اهتزاز خفيف عند التسبيح",
-          subtitle = "استجابة لمسية لطيفة مع كل ضغطة على العدّاد",
+          subtitle = "استجابة لمسية لطيفة مع كل ضغطة وعند إكمال العدّاد",
           checked = settings.hapticOnTap,
           onCheckedChange = onHapticChange,
           testTag = "adhkar_setting_haptic",
@@ -184,7 +181,7 @@ fun AdhkarSettingsSheet(
         AdhkarSwitchRow(
           icon = Icons.Filled.SkipNext,
           title = "الانتقال التلقائي للذكر التالي",
-          subtitle = "فتح الذكر التالي تلقائيًا بعد إكمال العدّاد في عرض البطاقات",
+          subtitle = "فتح الذكر التالي تلقائيًا بعد إكمال العدّاد",
           checked = settings.autoAdvanceOnComplete,
           onCheckedChange = onAutoAdvanceChange,
           testTag = "adhkar_setting_auto_advance",
@@ -208,75 +205,7 @@ fun AdhkarSettingsSheet(
           testTag = "adhkar_setting_keep_screen_on",
         )
 
-        // Language selector ONLY shown when loaded data actually contains textEn
-        if (hasEnglishContent) {
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("adhkar_setting_language_card"),
-          ) {
-            Column(
-              modifier = Modifier.padding(14.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  imageVector = Icons.Filled.Language,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                  text = "لغة العرض",
-                  style = MaterialTheme.typography.titleMedium,
-                )
-              }
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                AdhkarDisplayLanguage.entries.forEach { lang ->
-                  val selected = settings.displayLanguage == lang
-                  Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) {
-                      MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                      width = if (selected) 1.5.dp else 1.dp,
-                      color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                    ),
-                    modifier = Modifier
-                      .weight(1f)
-                      .heightIn(min = 48.dp)
-                      .clip(RoundedCornerShape(10.dp))
-                      .clickable { onDisplayLanguageChange(lang) }
-                      .testTag("adhkar_lang_${lang.name}"),
-                  ) {
-                    Box(
-                      contentAlignment = Alignment.Center,
-                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-                    ) {
-                      Text(
-                        text = lang.labelAr,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                      )
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-
-        if (catalog != null && (catalog.source.isNotBlank() || catalog.sourceUrl.isNotBlank() || catalog.license.isNotBlank())) {
+        if (catalog != null && (catalog.source.isNotBlank() || catalog.sourceUrl.isNotBlank() || catalog.license.isNotBlank() || catalog.extraSources.isNotEmpty())) {
           HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
           Surface(
             shape = RoundedCornerShape(14.dp),
@@ -287,7 +216,7 @@ fun AdhkarSettingsSheet(
           ) {
             Column(
               modifier = Modifier.padding(14.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -306,7 +235,7 @@ fun AdhkarSettingsSheet(
               }
               if (catalog.source.isNotBlank()) {
                 Text(
-                  text = "المصدر: ${catalog.source}",
+                  text = catalog.source,
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -325,7 +254,196 @@ fun AdhkarSettingsSheet(
                   color = MaterialTheme.colorScheme.primary,
                 )
               }
+              catalog.extraSources.forEach { extra ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                Text(
+                  text = extra.titleAr,
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (extra.license.isNotBlank()) {
+                  Text(
+                    text = extra.license,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                if (extra.url.isNotBlank()) {
+                  Text(
+                    text = extra.url,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdhkarVirtueBottomSheet(
+  item: AdhkarItem,
+  showEnglish: Boolean,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp)
+          .testTag("adhkar_virtue_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Filled.Info,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = "الفضل",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+          }
+        }
+
+        if (!item.virtueAr.isNullOrBlank()) {
+          Text(
+            text = item.virtueAr,
+            style = MaterialTheme.typography.bodyLarge.copy(
+              fontFamily = AmiriFontFamily,
+              fontSize = 19.sp,
+              lineHeight = 32.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+
+        if (showEnglish && !item.virtueEn.isNullOrBlank()) {
+          if (!item.virtueAr.isNullOrBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+          }
+          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(
+              text = item.virtueEn,
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AdhkarSourceBottomSheet(
+  item: AdhkarItem,
+  showEnglish: Boolean,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = MaterialTheme.colorScheme.surface,
+  ) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp)
+          .testTag("adhkar_source_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.MenuBook,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = "المصدر والتخريج",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+          }
+        }
+
+        if (!item.sourceRefAr.isNullOrBlank()) {
+          Text(
+            text = item.sourceRefAr,
+            style = MaterialTheme.typography.bodyLarge.copy(
+              fontFamily = AmiriFontFamily,
+              fontSize = 18.sp,
+              lineHeight = 30.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+
+        if (showEnglish && !item.sourceRefEn.isNullOrBlank()) {
+          if (!item.sourceRefAr.isNullOrBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+          }
+          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(
+              text = item.sourceRefEn,
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.fillMaxWidth(),
+            )
           }
         }
       }
@@ -453,7 +571,7 @@ fun EditTargetCountDialog(
       confirmButton = {
         Button(
           onClick = {
-            if (isValid && parsed != null) {
+            if (isValid) {
               onSaveTarget(parsed)
               onDismiss()
             }
@@ -604,7 +722,7 @@ fun UserAdhkarItemDialog(
       confirmButton = {
         Button(
           onClick = {
-            if (isValid && parsedCount != null) {
+            if (isValid) {
               onSave(textAr.trim(), parsedCount, noteText.trim().takeIf { it.isNotEmpty() })
               onDismiss()
             }

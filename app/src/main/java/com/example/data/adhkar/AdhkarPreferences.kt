@@ -51,7 +51,7 @@ class AdhkarPreferences(
     val AUTO_ADVANCE = booleanPreferencesKey("adhkar_auto_advance")
     val DAILY_RESET = booleanPreferencesKey("adhkar_daily_reset")
     val KEEP_SCREEN_ON = booleanPreferencesKey("adhkar_keep_screen_on")
-    val DISPLAY_LANGUAGE = stringPreferencesKey("adhkar_display_language")
+    val SHOW_ENGLISH_TRANSLIT = booleanPreferencesKey("adhkar_show_english_translit")
     val LIST_VIEW_MODE = booleanPreferencesKey("adhkar_list_view_mode")
     val LAST_OPENED_CATEGORY_ID = stringPreferencesKey("adhkar_last_opened_category_id")
     val FAVORITE_CATEGORY_IDS = stringSetPreferencesKey("adhkar_favorite_category_ids")
@@ -77,9 +77,7 @@ class AdhkarPreferences(
         rawCompleted
       }
 
-      val lang = prefs.safeGet(Keys.DISPLAY_LANGUAGE)?.let { name ->
-        runCatching { AdhkarDisplayLanguage.valueOf(name) }.getOrNull()
-      } ?: AdhkarDisplayLanguage.ARABIC_ONLY
+      val showEnglishAndTranslit = prefs.safeGet(Keys.SHOW_ENGLISH_TRANSLIT) ?: true
 
       PersistedAdhkarState(
         settings = AdhkarSettingsState(
@@ -88,7 +86,7 @@ class AdhkarPreferences(
           autoAdvanceOnComplete = prefs.safeGet(Keys.AUTO_ADVANCE) ?: true,
           dailyResetEnabled = dailyReset,
           keepScreenOn = prefs.safeGet(Keys.KEEP_SCREEN_ON) ?: true,
-          displayLanguage = lang,
+          showEnglishAndTransliteration = showEnglishAndTranslit,
           isListViewMode = prefs.safeGet(Keys.LIST_VIEW_MODE) ?: false,
         ),
         lastOpenedCategoryId = prefs.safeGet(Keys.LAST_OPENED_CATEGORY_ID)?.takeIf { it.isNotBlank() },
@@ -219,8 +217,8 @@ class AdhkarPreferences(
     context.adhkarDataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
   }
 
-  suspend fun setDisplayLanguage(language: AdhkarDisplayLanguage) {
-    context.adhkarDataStore.edit { it[Keys.DISPLAY_LANGUAGE] = language.name }
+  suspend fun setShowEnglishAndTransliteration(enabled: Boolean) {
+    context.adhkarDataStore.edit { it[Keys.SHOW_ENGLISH_TRANSLIT] = enabled }
   }
 
   suspend fun setListViewMode(isList: Boolean) {

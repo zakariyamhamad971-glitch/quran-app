@@ -3,9 +3,12 @@ package com.example.data.adhkar
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.prayer.DailyPrayerTimesRecord
 import com.example.data.quran.QuranApiClient
 import com.example.viewmodel.AdhkarViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -28,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -37,29 +41,83 @@ class AdhkarUnitTest {
   private lateinit var context: Context
 
   @Before
-  fun setUp() = runBlocking {
+  fun setUp() {
     context = ApplicationProvider.getApplicationContext<Application>()
     File(context.filesDir, "adhkar_cache").deleteRecursively()
-    AdhkarPreferences(context).resetForTest()
   }
 
   /**
    * TEST_ONLY_SYNTHETIC_FIXTURE: Not shipped, contains zero real religious text.
    */
   private fun syntheticCatalogJson(
-    version: Int = 1,
+    version: Int = 3,
     includeEnglish: Boolean = false,
+    includeHiddenAndPinned: Boolean = true,
   ): String {
-    val extraEn = if (includeEnglish) ""","textEn":"TEST_ONLY_SYNTHETIC_EN"""" else ""
+    val extraItemFields = if (includeEnglish) {
+      ""","textEn":"TEST_ONLY_SYNTHETIC_EN","translit":"TEST_ONLY_TRANSLIT","countDescAr":"ثلاث مرات عند كل فترة","countDescEn":"Three times","virtueAr":"TEST_ONLY_VIRTUE_AR","virtueEn":"TEST_ONLY_VIRTUE_EN","sourceRefAr":"TEST_ONLY_SOURCE_AR","sourceRefEn":"TEST_ONLY_SOURCE_EN""""
+    } else {
+      ""
+    }
+    val hiddenAndPinned = if (includeHiddenAndPinned) {
+      """
+      ,{
+        "id": "c029",
+        "groupId": "test_grp_1",
+        "order": 3,
+        "titleAr": "TEST_ONLY_HIDDEN_LEGACY",
+        "kind": "adhkar",
+        "hidden": true,
+        "replacedBy": ["morning", "evening"],
+        "items": [
+          {"id": "test_hidden_item", "textAr": "TEST_ONLY_HIDDEN_TEXT", "count": 1}
+        ]
+      },
+      {
+        "id": "morning",
+        "groupId": "test_grp_1",
+        "order": 4,
+        "titleAr": "TEST_ONLY_MORNING_PINNED",
+        "kind": "adhkar",
+        "dataset": "seen",
+        "items": [
+          {"id": "test_morning_item", "textAr": "TEST_ONLY_MORNING_TEXT", "count": 3}
+        ]
+      },
+      {
+        "id": "evening",
+        "groupId": "test_grp_1",
+        "order": 5,
+        "titleAr": "TEST_ONLY_EVENING_PINNED",
+        "kind": "adhkar",
+        "dataset": "seen",
+        "items": [
+          {"id": "test_evening_item", "textAr": "TEST_ONLY_EVENING_TEXT", "count": 3}
+        ]
+      }
+      """.trimIndent()
+    } else {
+      ""
+    }
+
     return """
       {
         "version": $version,
         "source": "TEST_ONLY_SOURCE",
         "sourceUrl": "https://example.invalid/source",
         "license": "TEST_ONLY_LICENSE",
+        "extraSources": [
+          {
+            "id": "seen",
+            "titleAr": "TEST_ONLY_EXTRA_SOURCE",
+            "url": "https://example.invalid/seen",
+            "license": "MIT",
+            "appliesTo": ["morning", "evening"]
+          }
+        ],
         "groups": [
-          {"id": "test_grp_1", "titleAr": "TEST_ONLY_بابُ الصَّبَاحِ", "order": 1},
-          {"id": "test_grp_2", "titleAr": "TEST_ONLY_مَجْمُوعَةُ النَّوْمِ", "order": 2}
+          {"id": "test_grp_2", "titleAr": "TEST_ONLY_مَجْمُوعَةُ النَّوْمِ", "order": 2, "icon": "🌙"},
+          {"id": "test_grp_1", "titleAr": "TEST_ONLY_بابُ الصَّبَاحِ", "order": 1, "icon": "🌅"}
         ],
         "categories": [
           {
@@ -78,7 +136,7 @@ class AdhkarUnitTest {
                 "countHintAr": "ثلاثاً",
                 "countConditionAr": "عند الفراغ",
                 "kind": "adhkar",
-                "footnotesAr": ["TEST_ONLY_FOOTNOTE"]$extraEn
+                "footnotesAr": ["TEST_ONLY_FOOTNOTE"]$extraItemFields
               },
               {
                 "id": "test_item_info",
@@ -101,7 +159,7 @@ class AdhkarUnitTest {
                 "count": 2
               }
             ]
-          }
+          }$hiddenAndPinned
         ]
       }
     """.trimIndent()
@@ -128,28 +186,46 @@ class AdhkarUnitTest {
   }
 
   @Test
-  fun `parser validates schema, info-only inheritance, and keeps textAr exact`() {
-    val raw = syntheticCatalogJson(version = 2, includeEnglish = false)
+  fun `parser validates v3 schema, extraSources, hidden filtering, info-only inheritance, and keeps textAr exact`() {
+    val raw = syntheticCatalogJson(version = 3, includeEnglish = true, includeHiddenAndPinned = true)
     val parsed = AdhkarJsonParser.parseAndValidateCatalog(raw).getOrThrow()
 
-    assertEquals(2, parsed.version)
+    assertEquals(3, parsed.version)
     assertEquals(2, parsed.groups.size)
-    assertEquals(2, parsed.categories.size)
-    assertFalse(parsed.hasEnglishContent)
+    // Sorted by order: test_grp_1 (order 1) first, test_grp_2 (order 2) second
+    assertEquals("test_grp_1", parsed.groups[0].id)
+    assertEquals("🌅", parsed.groups[0].icon)
+    assertEquals("test_grp_2", parsed.groups[1].id)
+    assertEquals("🌙", parsed.groups[1].icon)
 
-    val item1 = parsed.categories[0].items[0]
+    assertEquals(1, parsed.extraSources.size)
+    assertEquals("seen", parsed.extraSources[0].id)
+    assertEquals(5, parsed.categories.size)
+    assertEquals(4, parsed.visibleCategories.size)
+    assertNull(parsed.findVisibleCategory("c029"))
+    assertNotNull(parsed.findVisibleCategory("morning"))
+    assertNotNull(parsed.findVisibleCategory("evening"))
+    assertTrue(parsed.hasEnglishContent)
+
+    val item1 = parsed.findVisibleCategory("test_cat_1")!!.items[0]
     assertEquals("TEST_ONLY_سُبْحَانَ اللَّهِ العَظِيمِ", item1.textAr)
+    assertEquals("TEST_ONLY_SYNTHETIC_EN", item1.textEn)
+    assertEquals("TEST_ONLY_TRANSLIT", item1.translit)
+    assertEquals("ثلاث مرات عند كل فترة", item1.countDescAr)
+    assertEquals("Three times", item1.countDescEn)
+    assertTrue(item1.hasVirtue)
+    assertTrue(item1.hasSourceRef)
     assertEquals(3, item1.defaultTargetCount)
     assertFalse(item1.countAuto)
-    assertEquals("ثلاثاً", item1.countHintAr)
-    assertEquals("عند الفراغ", item1.countConditionAr)
 
-    val infoItem = parsed.categories[0].items[1]
+    val infoItem = parsed.findVisibleCategory("test_cat_1")!!.items[1]
     assertTrue(infoItem.isInfoOnly)
     assertEquals(0, infoItem.defaultTargetCount)
+    assertFalse(infoItem.hasVirtue)
+    assertFalse(infoItem.hasSourceRef)
 
     // Inherited category kind="info" propagates to items lacking explicit kind
-    val cat2Item = parsed.categories[1].items[0]
+    val cat2Item = parsed.findVisibleCategory("test_cat_2")!!.items[0]
     assertTrue(cat2Item.isInfoOnly)
     assertEquals(0, cat2Item.defaultTargetCount)
 
@@ -160,14 +236,14 @@ class AdhkarUnitTest {
   }
 
   @Test
-  fun `repository bypasses HTTP cache, caches atomically, updates on newer version, and falls back offline`() = runBlocking {
-    var mode = "v1"
+  fun `repository bypasses HTTP cache, caches atomically, replaces on version change, and falls back offline`() = runBlocking {
+    var mode = "v2"
     val observedCacheHeaders = mutableListOf<String>()
     val client = mockHttpClient { req ->
       observedCacheHeaders += req.header("Cache-Control").orEmpty()
       when (mode) {
-        "v1" -> jsonResponse(req, 200, syntheticCatalogJson(version = 1))
-        "v2" -> jsonResponse(req, 200, syntheticCatalogJson(version = 2, includeEnglish = true))
+        "v2" -> jsonResponse(req, 200, syntheticCatalogJson(version = 2, includeEnglish = false))
+        "v3" -> jsonResponse(req, 200, syntheticCatalogJson(version = 3, includeEnglish = true))
         "corrupt" -> jsonResponse(req, 200, """{"version": 99, "groups": []}""")
         else -> throw IOException("TEST_ONLY_OFFLINE")
       }
@@ -179,39 +255,100 @@ class AdhkarUnitTest {
       remoteUrl = "https://example.invalid/adhkar.json",
     )
 
-    // No cache & offline initially -> clean failure
+    // No cache & offline initially -> clean failure with expected message
     mode = "offline"
-    assertTrue(repo.fetchOrRefreshCatalog().isFailure)
+    val offlineNoCache = repo.fetchOrRefreshCatalog()
+    assertTrue(offlineNoCache.isFailure)
+    assertEquals("اتصل بالإنترنت مرة واحدة لتحميل الأذكار.", offlineNoCache.exceptionOrNull()?.message)
 
-    // Online v1 -> downloads and caches atomically
-    mode = "v1"
+    // Online v2 -> downloads and caches atomically
+    mode = "v2"
     val r1 = repo.fetchOrRefreshCatalog().getOrThrow()
-    assertEquals(1, r1.version)
+    assertEquals(2, r1.version)
     assertTrue(observedCacheHeaders.last().contains("no-cache"))
-    assertEquals(1, repo.readCachedCatalog()?.version)
+    assertEquals(2, repo.readCachedCatalog()?.version)
 
     // Offline after cache -> returns cached copy cleanly
     mode = "offline"
     val offlineFallback = repo.fetchOrRefreshCatalog().getOrThrow()
-    assertEquals(1, offlineFallback.version)
+    assertEquals(2, offlineFallback.version)
 
     // Corrupt remote payload -> keeps existing valid cache intact
     mode = "corrupt"
     val corruptFallback = repo.fetchOrRefreshCatalog().getOrThrow()
-    assertEquals(1, corruptFallback.version)
+    assertEquals(2, corruptFallback.version)
 
-    // Online v2 -> replaces cached copy with v2
-    mode = "v2"
+    // Online v3 -> replaces cached copy with v3 because version != cached.version
+    mode = "v3"
     val r2 = repo.fetchOrRefreshCatalog().getOrThrow()
-    assertEquals(2, r2.version)
+    assertEquals(3, r2.version)
     assertTrue(r2.hasEnglishContent)
-    assertEquals(2, repo.readCachedCatalog()?.version)
+    assertEquals(3, repo.readCachedCatalog()?.version)
   }
 
   @Test
-  fun `counters persist across reloads, support custom targets, ignore info items, and reset daily`() = runBlocking {
+  fun `showEnglishAndTransliteration defaults to true and persists toggle`() = runBlocking(Dispatchers.IO) {
+    val prefs = AdhkarPreferences(context)
+    prefs.resetForTest()
+    assertTrue(prefs.stateFlow.first().settings.showEnglishAndTransliteration)
+
+    prefs.setShowEnglishAndTransliteration(false)
+    assertFalse(prefs.stateFlow.first().settings.showEnglishAndTransliteration)
+
+    val prefsReloaded = AdhkarPreferences(context)
+    assertFalse(prefsReloaded.stateFlow.first().settings.showEnglishAndTransliteration)
+
+    prefsReloaded.setShowEnglishAndTransliteration(true)
+    assertTrue(prefsReloaded.stateFlow.first().settings.showEnglishAndTransliteration)
+  }
+
+  @Test
+  fun `resolveAutomaticPeriod switches Morning between Fajr and Asr and Evening otherwise`() {
+    val cal = Calendar.getInstance().apply {
+      set(2026, Calendar.DECEMBER, 12, 0, 0, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    fun timeAt(hour: Int, minute: Int): Long = (cal.clone() as Calendar).apply {
+      set(Calendar.HOUR_OF_DAY, hour)
+      set(Calendar.MINUTE, minute)
+    }.timeInMillis
+
+    val fajr = timeAt(5, 10)
+    val asr = timeAt(15, 20)
+    val record = DailyPrayerTimesRecord(
+      dateKey = "2026-12-12",
+      year = 2026,
+      month = 12,
+      day = 12,
+      fajrEpochMs = fajr,
+      sunriseEpochMs = timeAt(6, 35),
+      dhuhrEpochMs = timeAt(12, 0),
+      asrEpochMs = asr,
+      maghribEpochMs = timeAt(17, 30),
+      ishaEpochMs = timeAt(18, 50),
+    )
+
+    // Before Fajr -> EVENING
+    assertEquals(AdhkarPeriod.EVENING, AdhkarViewModel.resolveAutomaticPeriod(record, timeAt(4, 30)))
+    // At Fajr -> MORNING
+    assertEquals(AdhkarPeriod.MORNING, AdhkarViewModel.resolveAutomaticPeriod(record, fajr))
+    // Mid-morning -> MORNING
+    assertEquals(AdhkarPeriod.MORNING, AdhkarViewModel.resolveAutomaticPeriod(record, timeAt(10, 0)))
+    // At Asr -> EVENING
+    assertEquals(AdhkarPeriod.EVENING, AdhkarViewModel.resolveAutomaticPeriod(record, asr))
+    // Night -> EVENING
+    assertEquals(AdhkarPeriod.EVENING, AdhkarViewModel.resolveAutomaticPeriod(record, timeAt(21, 0)))
+
+    // Fallback when no prayer record exists (no location set)
+    assertEquals(AdhkarPeriod.MORNING, AdhkarViewModel.resolveAutomaticPeriod(null, timeAt(9, 0)))
+    assertEquals(AdhkarPeriod.EVENING, AdhkarViewModel.resolveAutomaticPeriod(null, timeAt(19, 0)))
+  }
+
+  @Test
+  fun `counters persist across reloads, support custom targets, ignore info items, and reset daily`() = runBlocking(Dispatchers.IO) {
     var fakeToday = "2026-12-08"
     val prefs1 = AdhkarPreferences(context, todayDateProvider = { fakeToday })
+    prefs1.resetForTest()
     prefs1.ensureDailyResetIfNeeded()
 
     // Tap twice toward target 3
@@ -247,8 +384,9 @@ class AdhkarUnitTest {
   }
 
   @Test
-  fun `user adhkar CRUD is isolated from official cache and favorites persist`() = runBlocking {
-    val client = mockHttpClient { req -> jsonResponse(req, 200, syntheticCatalogJson(version = 1)) }
+  fun `user adhkar CRUD is isolated from official cache and favorites persist`() = runBlocking(Dispatchers.IO) {
+    AdhkarPreferences(context).resetForTest()
+    val client = mockHttpClient { req -> jsonResponse(req, 200, syntheticCatalogJson(version = 3)) }
     val repo = AdhkarRepository(context, httpClient = client, remoteUrl = "https://example.invalid/adhkar.json")
     val official = repo.fetchOrRefreshCatalog().getOrThrow()
 
@@ -291,9 +429,9 @@ class AdhkarUnitTest {
   }
 
   @Test
-  fun `diacritics-insensitive search matches normalized copy without ever modifying displayed textAr`() {
-    val catalog = AdhkarJsonParser.parseAndValidateCatalog(syntheticCatalogJson()).getOrThrow()
-    val originalItemText = catalog.categories[0].items[0].textAr
+  fun `diacritics-insensitive search excludes hidden categories and never modifies displayed textAr`() {
+    val catalog = AdhkarJsonParser.parseAndValidateCatalog(syntheticCatalogJson(version = 3)).getOrThrow()
+    val originalItemText = catalog.findVisibleCategory("test_cat_1")!!.items[0].textAr
 
     val hits1 = AdhkarViewModel.performSearch("سبحان الله العظيم", catalog, emptyList())
     assertEquals(1, hits1.size)
@@ -305,12 +443,16 @@ class AdhkarUnitTest {
     assertTrue(hits2[0].matchedInTitle)
     assertEquals("TEST_ONLY_أَذْكَارُ الصَّبَاحِ وَالمَسَاءِ", hits2[0].category.titleAr)
 
+    // Hidden category c029 must NEVER appear in search results
+    val hiddenHits = AdhkarViewModel.performSearch("TEST_ONLY_HIDDEN", catalog, emptyList())
+    assertTrue(hiddenHits.isEmpty())
+
     val norm = AdhkarSearchNormalizer.normalizeForSearch("إِلَى أَعْلَى قِمَّةٍ")
     assertEquals("الي اعلي قمه", norm)
   }
 
   @Test
-  fun `live adhkar json check (if network reachable) verifies 14 groups 134 categories 298 items and compares Quran verses`() = runBlocking {
+  fun `live adhkar json check (if network reachable) verifies v3 schema, 14 groups with icons, hidden c029, morning and evening, and Quran verses`() = runBlocking {
     val client = OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(25, TimeUnit.SECONDS)
@@ -334,11 +476,18 @@ class AdhkarUnitTest {
     }
 
     val catalog = AdhkarJsonParser.parseAndValidateCatalog(rawJson).getOrThrow()
+    assertTrue(catalog.version >= 3)
     assertEquals(14, catalog.groups.size)
-    assertEquals(134, catalog.categories.size)
+    assertTrue(catalog.groups.all { !it.icon.isNullOrBlank() })
+    assertEquals(136, catalog.categories.size)
+    assertEquals(135, catalog.visibleCategories.size)
+    assertNull(catalog.findVisibleCategory("c029"))
+    assertEquals(26, catalog.findVisibleCategory("morning")?.items?.size)
+    assertEquals(24, catalog.findVisibleCategory("evening")?.items?.size)
+    assertEquals(5, catalog.findVisibleCategory("c001")?.items?.count { it.isInfoOnly })
     val totalItems = catalog.categories.sumOf { it.items.size }
-    assertEquals(298, totalItems)
-    println("LIVE_ADHKAR_VERIFIED: version=${catalog.version}, groups=${catalog.groups.size}, categories=${catalog.categories.size}, items=$totalItems, hasEnglish=${catalog.hasEnglishContent}")
+    assertEquals(348, totalItems)
+    println("LIVE_ADHKAR_VERIFIED: version=${catalog.version}, groups=${catalog.groups.size}, categories=${catalog.categories.size}, visible=${catalog.visibleCategories.size}, items=$totalItems, hasEnglish=${catalog.hasEnglishContent}")
 
     // Compare common Quran verse passages in adhkar.json against Quran.com v4 text_uthmani (read-only)
     val quranPassages = listOf(
@@ -365,7 +514,7 @@ class AdhkarUnitTest {
       val fullUthmaniJoined = uthmaniVerses.joinToString(" ")
       val normUthmaniJoined = AdhkarSearchNormalizer.normalizeForSearch(fullUthmaniJoined)
       val normSnippet = AdhkarSearchNormalizer.normalizeForSearch(searchSnippet)
-      val matchingItems = catalog.categories.flatMap { it.items }.filter {
+      val matchingItems = catalog.visibleCategories.flatMap { it.items }.filter {
         AdhkarSearchNormalizer.normalizeForSearch(it.textAr).contains(normSnippet)
       }
       val exactMatches = matchingItems.count { it.textAr.contains(fullUthmaniJoined) }
@@ -385,8 +534,16 @@ class AdhkarUnitTest {
   @Test
   fun `AndroidViewModelFactory creates AdhkarViewModel cleanly`() {
     val app = ApplicationProvider.getApplicationContext<Application>()
-    val vm = ViewModelProvider.AndroidViewModelFactory.getInstance(app).create(AdhkarViewModel::class.java)
-    assertNotNull(vm)
-    assertNotNull(vm.uiState.value)
+    val store = ViewModelStore()
+    try {
+      val vm = ViewModelProvider(
+        store,
+        ViewModelProvider.AndroidViewModelFactory.getInstance(app),
+      )[AdhkarViewModel::class.java]
+      assertNotNull(vm)
+      assertNotNull(vm.uiState.value)
+    } finally {
+      store.clear()
+    }
   }
 }

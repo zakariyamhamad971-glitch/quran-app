@@ -36,23 +36,23 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,7 +60,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,15 +73,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.adhkar.AdhkarCategory
 import com.example.data.adhkar.AdhkarGroup
+import com.example.data.adhkar.AdhkarPeriod
+import com.example.data.adhkar.CategoryProgressSummary
+import com.example.data.prayer.DailyPrayerTimesRecord
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatNightGold
 import com.example.viewmodel.AdhkarUiState
+import com.example.viewmodel.AdhkarViewModel
 import com.example.viewmodel.FavoriteDhikrEntry
+import kotlinx.coroutines.delay
 
 private enum class AdhkarHubSubPage {
   GROUPS,
@@ -91,6 +100,7 @@ private enum class AdhkarHubSubPage {
 @Composable
 fun AdhkarHomeScreen(
   uiState: AdhkarUiState,
+  todayPrayerRecord: DailyPrayerTimesRecord? = null,
   applyBottomNavInsets: Boolean,
   onSearchQueryChanged: (String) -> Unit,
   onRetryLoad: () -> Unit,
@@ -104,6 +114,15 @@ fun AdhkarHomeScreen(
 ) {
   var subPage by rememberSaveable { mutableStateOf(AdhkarHubSubPage.GROUPS) }
   var selectedGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+  var manualPeriodOverride by rememberSaveable { mutableStateOf<AdhkarPeriod?>(null) }
+
+  var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(Unit) {
+    while (true) {
+      nowEpochMs = System.currentTimeMillis()
+      delay(30_000L)
+    }
+  }
 
   var showCreateUserCatDialog by remember { mutableStateOf(false) }
   var renamingUserCategory by remember { mutableStateOf<AdhkarCategory?>(null) }
@@ -116,6 +135,9 @@ fun AdhkarHomeScreen(
   val catalog = uiState.catalog
   val selectedGroup = remember(catalog, selectedGroupId) {
     catalog?.groups?.firstOrNull { it.id == selectedGroupId }
+  }
+  val autoPeriod = remember(todayPrayerRecord, nowEpochMs) {
+    AdhkarViewModel.resolveAutomaticPeriod(todayPrayerRecord, nowEpochMs)
   }
 
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -137,10 +159,9 @@ fun AdhkarHomeScreen(
             .widthIn(max = 780.dp)
             .fillMaxSize(),
         ) {
-          // Top Header
           AdhkarHubTopBar(
             subPage = subPage,
-            groupTitle = selectedGroup?.titleAr,
+            group = selectedGroup,
             isRefreshing = uiState.isRefreshing,
             favoritesCount = uiState.favoriteCategories.size + uiState.favoriteItems.size,
             onBackToGroups = { subPage = AdhkarHubSubPage.GROUPS },
@@ -154,6 +175,12 @@ fun AdhkarHomeScreen(
             AdhkarHubSubPage.GROUPS -> {
               AdhkarGroupsHubContent(
                 uiState = uiState,
+                autoPeriod = autoPeriod,
+                manualPeriodOverride = manualPeriodOverride,
+                hasPrayerTimes = todayPrayerRecord != null,
+                onSelectManualPeriod = { chosen ->
+                  manualPeriodOverride = if (chosen == autoPeriod) null else chosen
+                },
                 onSearchQueryChanged = onSearchQueryChanged,
                 onRetryLoad = onRetryLoad,
                 onOpenGroup = { group ->
@@ -180,7 +207,6 @@ fun AdhkarHomeScreen(
               AdhkarFavoritesContent(
                 favoriteCategories = uiState.favoriteCategories,
                 favoriteItems = uiState.favoriteItems,
-                uiState = uiState,
                 onOpenCategory = { cat -> onOpenCategory(cat.id, null) },
                 onOpenItem = { entry -> onOpenCategory(entry.category.id, entry.item.id) },
                 onToggleFavoriteCategory = onToggleFavoriteCategory,
@@ -249,7 +275,7 @@ fun AdhkarHomeScreen(
 @Composable
 private fun AdhkarHubTopBar(
   subPage: AdhkarHubSubPage,
-  groupTitle: String?,
+  group: AdhkarGroup?,
   isRefreshing: Boolean,
   favoritesCount: Int,
   onBackToGroups: () -> Unit,
@@ -259,7 +285,10 @@ private fun AdhkarHubTopBar(
 ) {
   val title = when (subPage) {
     AdhkarHubSubPage.GROUPS -> "الأذكار"
-    AdhkarHubSubPage.GROUP_CATEGORIES -> groupTitle ?: "الأبواب"
+    AdhkarHubSubPage.GROUP_CATEGORIES -> {
+      val iconPrefix = group?.icon?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+      iconPrefix + (group?.titleAr ?: "الأبواب")
+    }
     AdhkarHubSubPage.FAVORITES -> "المفضلة"
     AdhkarHubSubPage.USER_ADHKAR -> "أذكاري"
   }
@@ -358,6 +387,10 @@ private fun AdhkarHubTopBar(
 @Composable
 private fun AdhkarGroupsHubContent(
   uiState: AdhkarUiState,
+  autoPeriod: AdhkarPeriod,
+  manualPeriodOverride: AdhkarPeriod?,
+  hasPrayerTimes: Boolean,
+  onSelectManualPeriod: (AdhkarPeriod) -> Unit,
   onSearchQueryChanged: (String) -> Unit,
   onRetryLoad: () -> Unit,
   onOpenGroup: (AdhkarGroup) -> Unit,
@@ -366,12 +399,68 @@ private fun AdhkarGroupsHubContent(
   onOpenUserAdhkar: () -> Unit,
 ) {
   val catalog = uiState.catalog
+  val effectivePeriod = manualPeriodOverride ?: autoPeriod
+  val currentPeriodCategory = when (effectivePeriod) {
+    AdhkarPeriod.MORNING -> uiState.morningCategory
+    AdhkarPeriod.EVENING -> uiState.eveningCategory
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    // 1) "Current adhkar" hero card at the top (automatic Fajr..Asr switching + manual toggle)
+    if (catalog != null && currentPeriodCategory != null && uiState.searchQuery.isBlank()) {
+      item(key = "current_adhkar_card") {
+        CurrentAdhkarHeroCard(
+          effectivePeriod = effectivePeriod,
+          isManualOverride = manualPeriodOverride != null,
+          hasPrayerTimes = hasPrayerTimes,
+          category = currentPeriodCategory,
+          progress = uiState.categoryProgress[currentPeriodCategory.id],
+          onOpen = { onOpenCategory(currentPeriodCategory.id, null) },
+          onTogglePeriod = { target -> onSelectManualPeriod(target) },
+        )
+      }
+    }
+
+    // 2) Two large pinned cards below it: "Morning Adhkar" and "Evening Adhkar"
+    if (catalog != null &&
+      (uiState.morningCategory != null || uiState.eveningCategory != null) &&
+      uiState.searchQuery.isBlank()
+    ) {
+      item(key = "pinned_morning_evening_row") {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          uiState.morningCategory?.let { morning ->
+            PinnedMorningEveningCard(
+              category = morning,
+              period = AdhkarPeriod.MORNING,
+              progress = uiState.categoryProgress[morning.id],
+              onClick = { onOpenCategory(morning.id, null) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("adhkar_pinned_morning_card"),
+            )
+          }
+          uiState.eveningCategory?.let { evening ->
+            PinnedMorningEveningCard(
+              category = evening,
+              period = AdhkarPeriod.EVENING,
+              progress = uiState.categoryProgress[evening.id],
+              onClick = { onOpenCategory(evening.id, null) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("adhkar_pinned_evening_card"),
+            )
+          }
+        }
+      }
+    }
+
     // Search box
     item(key = "search_bar") {
       OutlinedTextField(
@@ -484,24 +573,24 @@ private fun AdhkarGroupsHubContent(
       return@LazyColumn
     }
 
-    // Continue shortcut to last opened category
+    // Continue shortcut to last opened category (when distinct from morning/evening or helpful)
     uiState.lastOpenedCategory?.let { lastCat ->
       val lastSummary = uiState.categoryProgress[lastCat.id]
       item(key = "continue_shortcut") {
         Surface(
-          shape = RoundedCornerShape(16.dp),
-          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable { onOpenCategory(lastCat.id, null) }
             .testTag("adhkar_continue_shortcut"),
         ) {
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 12.dp),
+              .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -511,17 +600,18 @@ private fun AdhkarGroupsHubContent(
             ) {
               Box(
                 modifier = Modifier
-                  .size(40.dp)
-                  .background(MaterialTheme.colorScheme.primary, CircleShape),
+                  .size(34.dp)
+                  .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), CircleShape),
                 contentAlignment = Alignment.Center,
               ) {
                 Icon(
                   imageVector = Icons.Filled.PlayArrow,
                   contentDescription = null,
-                  tint = MaterialTheme.colorScheme.onPrimary,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
                 )
               }
-              Spacer(Modifier.width(12.dp))
+              Spacer(Modifier.width(10.dp))
               Column {
                 Text(
                   text = "متابعة آخر باب",
@@ -531,25 +621,26 @@ private fun AdhkarGroupsHubContent(
                 )
                 Text(
                   text = lastCat.titleAr,
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
-                if (lastSummary != null && lastSummary.totalCountableItems > 0) {
-                  Text(
-                    text = "تم ${lastSummary.completedItems} من ${lastSummary.totalCountableItems}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                  )
-                }
               }
+            }
+            if (lastSummary != null && lastSummary.totalCountableItems > 0) {
+              Text(
+                text = "${lastSummary.completedItems}/${lastSummary.totalCountableItems}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(end = 6.dp),
+              )
             }
             Icon(
               imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
               contentDescription = null,
-              tint = MaterialTheme.colorScheme.onPrimaryContainer,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }
@@ -622,13 +713,22 @@ private fun AdhkarGroupsHubContent(
               .fillMaxWidth()
               .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Text(
-              text = uiState.errorMessage,
-              style = MaterialTheme.typography.bodyLarge,
+              text = "اتصل بالإنترنت مرة واحدة لتحميل الأذكار.",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold,
               color = MaterialTheme.colorScheme.onSurface,
+              textAlign = TextAlign.Center,
             )
+            Text(
+              text = "Connect to the internet once to download the adhkar.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
             Button(
               onClick = onRetryLoad,
               modifier = Modifier
@@ -643,6 +743,16 @@ private fun AdhkarGroupsHubContent(
         }
       }
     } else if (catalog != null) {
+      item(key = "groups_section_header") {
+        Text(
+          text = "أقسام الأذكار",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.padding(top = 4.dp),
+        )
+      }
+
       items(
         items = catalog.groups,
         key = { it.id },
@@ -673,19 +783,41 @@ private fun AdhkarGroupsHubContent(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = group.titleAr,
-                  style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                  text = "$categoriesCount أبواب • $completedItems / $totalItems مكتمل",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                if (!group.icon.isNullOrBlank()) {
+                  Box(
+                    modifier = Modifier
+                      .size(40.dp)
+                      .background(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        RoundedCornerShape(12.dp),
+                      ),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = group.icon,
+                      fontSize = 20.sp,
+                    )
+                  }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = group.titleAr,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Spacer(Modifier.height(2.dp))
+                  Text(
+                    text = "$categoriesCount أبواب • $completedItems / $totalItems مكتمل",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
               }
               Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -713,6 +845,256 @@ private fun AdhkarGroupsHubContent(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun CurrentAdhkarHeroCard(
+  effectivePeriod: AdhkarPeriod,
+  isManualOverride: Boolean,
+  hasPrayerTimes: Boolean,
+  category: AdhkarCategory,
+  progress: CategoryProgressSummary?,
+  onOpen: () -> Unit,
+  onTogglePeriod: (AdhkarPeriod) -> Unit,
+) {
+  val total = progress?.totalCountableItems ?: category.countableItemsCount
+  val done = progress?.completedItems ?: 0
+  val isMorning = effectivePeriod == AdhkarPeriod.MORNING
+  val fraction = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+
+  Surface(
+    shape = RoundedCornerShape(20.dp),
+    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(20.dp))
+      .clickable(onClick = onOpen)
+      .testTag("adhkar_current_hero_card"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(38.dp)
+              .background(MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = if (isMorning) Icons.Filled.WbSunny else Icons.Filled.NightsStay,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Column {
+            Text(
+              text = "أذكار الوقت الحالي",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = effectivePeriod.badgeAr + if (isManualOverride) " • يدوي" else if (!hasPrayerTimes) " • وقت محلي" else "",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+            )
+          }
+        }
+
+        // Small manual switcher pill (does not alter automatic logic)
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+        ) {
+          Row(
+            modifier = Modifier.padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            PeriodSwitchPill(
+              label = "صباح",
+              selected = isMorning,
+              onClick = { onTogglePeriod(AdhkarPeriod.MORNING) },
+              modifier = Modifier.testTag("adhkar_manual_switch_morning"),
+            )
+            PeriodSwitchPill(
+              label = "مساء",
+              selected = !isMorning,
+              onClick = { onTogglePeriod(AdhkarPeriod.EVENING) },
+              modifier = Modifier.testTag("adhkar_manual_switch_evening"),
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = category.titleAr,
+            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = AmiriFontFamily),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+          )
+          Text(
+            text = if (progress?.isCompleted == true) {
+              "اكتملت أذكار هذا الوقت ($done / $total)"
+            } else {
+              "$done من $total ذكراً مكتمل"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.primary,
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "قراءة",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+
+      if (total > 0) {
+        LinearProgressIndicator(
+          progress = { fraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(999.dp)),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun PeriodSwitchPill(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = RoundedCornerShape(999.dp),
+    color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+    modifier = modifier
+      .clip(RoundedCornerShape(999.dp))
+      .clickable(onClick = onClick),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+  }
+}
+
+@Composable
+private fun PinnedMorningEveningCard(
+  category: AdhkarCategory,
+  period: AdhkarPeriod,
+  progress: CategoryProgressSummary?,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isMorning = period == AdhkarPeriod.MORNING
+  val total = progress?.totalCountableItems ?: category.countableItemsCount
+  val done = progress?.completedItems ?: 0
+  val isDone = progress?.isCompleted == true
+
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+    border = BorderStroke(
+      width = 1.dp,
+      color = if (isDone) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+      else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+    ),
+    modifier = modifier
+      .heightIn(min = 104.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .clickable(onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(
+          imageVector = if (isMorning) Icons.Filled.WbSunny else Icons.Filled.NightsStay,
+          contentDescription = null,
+          tint = if (isMorning) QabasatNightGold else MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(22.dp),
+        )
+        if (isDone) {
+          Icon(
+            imageVector = Icons.Filled.CheckCircle,
+            contentDescription = "مكتمل",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Text(
+        text = category.titleAr,
+        style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmiriFontFamily),
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+
+      Text(
+        text = if (done > 0) "$done / $total مكتمل" else "$total ذكر",
+        style = MaterialTheme.typography.labelMedium,
+        color = if (done > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }
@@ -878,7 +1260,6 @@ private fun AdhkarCategoriesListContent(
 private fun AdhkarFavoritesContent(
   favoriteCategories: List<AdhkarCategory>,
   favoriteItems: List<FavoriteDhikrEntry>,
-  uiState: AdhkarUiState,
   onOpenCategory: (AdhkarCategory) -> Unit,
   onOpenItem: (FavoriteDhikrEntry) -> Unit,
   onToggleFavoriteCategory: (String) -> Unit,

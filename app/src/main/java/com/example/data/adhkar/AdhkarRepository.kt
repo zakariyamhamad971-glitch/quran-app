@@ -16,16 +16,18 @@ import java.util.concurrent.TimeUnit
 
 object AdhkarJsonParser {
   /**
-   * Parses and validates `adhkar.json` without modifying, trimming, or altering any religious text.
+   * Parses and validates `adhkar.json` (including v3 fields) cleanly without crashing on
+   * missing optional fields and without modifying, trimming, or altering any religious text.
    */
   fun parseAndValidateCatalog(rawJson: String): Result<AdhkarCatalog> = runCatching {
     val root = JSONObject(rawJson)
     val version = root.optInt("version", 0)
     require(version >= 1) { "إصدار بيانات الأذكار غير صالح" }
 
-    val source = root.optString("source", "")
-    val sourceUrl = root.optString("sourceUrl", "")
-    val license = root.optString("license", "")
+    val source = root.optNonEmpty("source").orEmpty()
+    val sourceUrl = root.optNonEmpty("sourceUrl").orEmpty()
+    val license = root.optNonEmpty("license").orEmpty()
+    val extraSources = parseExtraSources(root.optJSONArray("extraSources"))
 
     val groupsArr = root.optJSONArray("groups") ?: throw IllegalArgumentException("قائمة مجموعات الأذكار مفقودة")
     require(groupsArr.length() > 0) { "قائمة مجموعات الأذكار فارغة" }
@@ -34,10 +36,16 @@ object AdhkarJsonParser {
       val gObj = groupsArr.optJSONObject(i)
         ?: throw IllegalArgumentException("عنصر مجموعة غير صالح عند الموضع $i")
       val gId = gObj.optString("id", "").trim()
-      val gTitle = gObj.optString("titleAr", "")
+      val gTitle = gObj.optNonEmpty("titleAr").orEmpty()
       require(gId.isNotEmpty() && gTitle.isNotBlank()) { "بيانات المجموعة غير مكتملة عند $i" }
       val gOrder = gObj.optInt("order", i + 1)
-      groups += AdhkarGroup(id = gId, titleAr = gTitle, order = gOrder)
+      val gIcon = gObj.optNonEmpty("icon")
+      groups += AdhkarGroup(
+        id = gId,
+        titleAr = gTitle,
+        order = gOrder,
+        icon = gIcon,
+      )
     }
 
     val categoriesArr = root.optJSONArray("categories")
@@ -49,60 +57,52 @@ object AdhkarJsonParser {
         ?: throw IllegalArgumentException("عنصر باب غير صالح عند الموضع $i")
       val cId = cObj.optString("id", "").trim()
       val groupId = cObj.optString("groupId", "").trim()
-      val cTitle = cObj.optString("titleAr", "")
+      val cTitle = cObj.optNonEmpty("titleAr").orEmpty()
       require(cId.isNotEmpty() && groupId.isNotEmpty() && cTitle.isNotBlank()) {
         "بيانات الباب غير مكتملة عند $i"
       }
       val cOrder = cObj.optInt("order", i + 1)
-      val cKind = cObj.optString("kind", "adhkar").ifBlank { "adhkar" }
+      val cKind = cObj.optNonEmpty("kind") ?: "adhkar"
       val notesAr = readStringArray(cObj.optJSONArray("notesAr"))
+      val dataset = cObj.optNonEmpty("dataset")
+      val hidden = cObj.optBoolean("hidden", false)
+      val replacedBy = readStringArray(cObj.optJSONArray("replacedBy"))
 
-      val itemsArr = cObj.optJSONArray("items")
-        ?: throw IllegalArgumentException("قائمة الأذكار مفقودة في الباب $cId")
+      val itemsArr = cObj.optJSONArray("items") ?: JSONArray()
       val items = ArrayList<AdhkarItem>(itemsArr.length())
       for (j in 0 until itemsArr.length()) {
-        val iObj = itemsArr.optJSONObject(j)
-          ?: throw IllegalArgumentException("ذكر غير صالح في الباب $cId عند $j")
+        val iObj = itemsArr.optJSONObject(j) ?: continue
         val itemId = iObj.optString("id", "").trim()
-        val textAr = iObj.optString("textAr", "")
-        require(itemId.isNotEmpty() && textAr.isNotEmpty()) {
-          "بيانات الذكر غير مكتملة ($cId/$j)"
-        }
-        val rawItemKind = if (iObj.has("kind") && !iObj.isNull("kind")) {
-          iObj.optString("kind", "")
-        } else {
-          ""
-        }
+        val textAr = iObj.optNonEmpty("textAr").orEmpty()
+        if (itemId.isEmpty() || textAr.isEmpty()) continue
+
+        val rawItemKind = iObj.optNonEmpty("kind").orEmpty()
         val effectiveKind = when {
           rawItemKind.isNotBlank() -> rawItemKind
           cKind.equals("info", ignoreCase = true) -> "info"
           else -> "adhkar"
         }
-        val countVal = if (effectiveKind.equals("info", ignoreCase = true)) {
-          0
-        } else {
-          iObj.optInt("count", 1).coerceAtLeast(1)
-        }
+        val isInfo = effectiveKind.equals("info", ignoreCase = true)
+        val countVal = if (isInfo) 0 else iObj.optInt("count", 1).coerceAtLeast(1)
         val countAuto = iObj.optBoolean("countAuto", true)
-        val countHintAr = iObj.optString("countHintAr", "").takeIf { it.isNotEmpty() && !iObj.isNull("countHintAr") }
-        val countConditionAr = iObj.optString("countConditionAr", "").takeIf {
-          it.isNotEmpty() && !iObj.isNull("countConditionAr")
-        }
-        val footnotesAr = readStringArray(iObj.optJSONArray("footnotesAr"))
-        val textEn = iObj.optString("textEn", "").takeIf { it.isNotBlank() && !iObj.isNull("textEn") }
-        val translit = iObj.optString("translit", "").takeIf { it.isNotBlank() && !iObj.isNull("translit") }
 
         items += AdhkarItem(
           id = itemId,
           textAr = textAr,
           count = countVal,
           countAuto = countAuto,
-          countHintAr = countHintAr,
-          countConditionAr = countConditionAr,
+          countDescAr = iObj.optNonEmpty("countDescAr"),
+          countDescEn = iObj.optNonEmpty("countDescEn"),
+          countHintAr = iObj.optNonEmpty("countHintAr"),
+          countConditionAr = iObj.optNonEmpty("countConditionAr"),
+          virtueAr = iObj.optNonEmpty("virtueAr"),
+          virtueEn = iObj.optNonEmpty("virtueEn"),
+          sourceRefAr = iObj.optNonEmpty("sourceRefAr"),
+          sourceRefEn = iObj.optNonEmpty("sourceRefEn"),
           kind = effectiveKind,
-          footnotesAr = footnotesAr,
-          textEn = textEn,
-          translit = translit,
+          footnotesAr = readStringArray(iObj.optJSONArray("footnotesAr")),
+          textEn = iObj.optNonEmpty("textEn"),
+          translit = iObj.optNonEmpty("translit"),
           isUserAdded = false,
         )
       }
@@ -114,6 +114,9 @@ object AdhkarJsonParser {
         titleAr = cTitle,
         kind = cKind,
         notesAr = notesAr,
+        dataset = dataset,
+        hidden = hidden,
+        replacedBy = replacedBy,
         items = items,
         isUserAdded = false,
       )
@@ -124,15 +127,41 @@ object AdhkarJsonParser {
       source = source,
       sourceUrl = sourceUrl,
       license = license,
+      extraSources = extraSources,
       groups = groups.sortedBy { it.order },
       categories = categories.sortedBy { it.order },
     )
+  }
+
+  private fun parseExtraSources(arr: JSONArray?): List<AdhkarExtraSource> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    val out = ArrayList<AdhkarExtraSource>(arr.length())
+    for (i in 0 until arr.length()) {
+      val obj = arr.optJSONObject(i) ?: continue
+      val id = obj.optNonEmpty("id") ?: "extra_$i"
+      val titleAr = obj.optNonEmpty("titleAr") ?: continue
+      out += AdhkarExtraSource(
+        id = id,
+        titleAr = titleAr,
+        url = obj.optNonEmpty("url").orEmpty(),
+        license = obj.optNonEmpty("license").orEmpty(),
+        appliesTo = readStringArray(obj.optJSONArray("appliesTo")),
+      )
+    }
+    return out
+  }
+
+  private fun JSONObject.optNonEmpty(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    val v = optString(key, "")
+    return v.takeIf { it.isNotEmpty() }
   }
 
   private fun readStringArray(arr: JSONArray?): List<String> {
     if (arr == null || arr.length() == 0) return emptyList()
     val list = ArrayList<String>(arr.length())
     for (i in 0 until arr.length()) {
+      if (arr.isNull(i)) continue
       val s = arr.optString(i, "")
       if (s.isNotEmpty()) list += s
     }
@@ -251,9 +280,9 @@ class AdhkarRepository(
   }
 
   /**
-   * Checks the remote `adhkar.json` bypassing any HTTP cache.
-   * Updates the internal cache only if the fetched file validates cleanly and has a newer version
-   * (or when no valid cache exists yet). Always falls back gracefully to any valid cached copy.
+   * Downloads `adhkar.json` bypassing HTTP cache and compares top-level `version` with cache.
+   * Replaces cache only if `remoteCatalog.version != cached.version` (or cache is missing).
+   * If offline/unreachable and valid cache exists, silently falls back to cache.
    */
   suspend fun fetchOrRefreshCatalog(forceUpdate: Boolean = false): Result<AdhkarCatalog> =
     withContext(Dispatchers.IO) {
@@ -280,7 +309,7 @@ class AdhkarRepository(
 
       if (fetchedResult.isSuccess) {
         val (rawJson, remoteCatalog) = fetchedResult.getOrThrow()
-        if (cached == null || forceUpdate || remoteCatalog.version > cached.version) {
+        if (cached == null || forceUpdate || remoteCatalog.version != cached.version) {
           catalogMutex.withLock {
             writeAtomically(catalogCacheFile, rawJson)
           }
@@ -293,12 +322,8 @@ class AdhkarRepository(
         return@withContext Result.success(cached)
       }
 
-      val err = fetchedResult.exceptionOrNull()
       Result.failure(
-        IllegalStateException(
-          err?.message?.takeIf { it.isNotBlank() }
-            ?: "تعذر تحميل الأذكار، تحقق من الاتصال بالإنترنت وحاول مرة أخرى",
-        ),
+        IllegalStateException("اتصل بالإنترنت مرة واحدة لتحميل الأذكار."),
       )
     }
 

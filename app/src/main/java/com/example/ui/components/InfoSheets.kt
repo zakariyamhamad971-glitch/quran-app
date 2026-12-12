@@ -523,7 +523,7 @@ fun CreditsAndIntegrityDialog(
   assetHashes: List<AssetHashStatus>,
   tajweedRenderPathLabel: String = "",
   androidApiLevelText: String = "",
-  extraAdhkarCredit: CreditSourceInfo? = null,
+  extraAdhkarCredits: List<CreditSourceInfo> = emptyList(),
   onDismiss: () -> Unit,
 ) {
   AlertDialog(
@@ -628,12 +628,10 @@ fun CreditsAndIntegrityDialog(
             }
           }
         }
-        val allCredits = remember(credits, extraAdhkarCredit) {
-          if (extraAdhkarCredit != null && credits.none { it.id == extraAdhkarCredit.id }) {
-            credits + extraAdhkarCredit
-          } else {
-            credits
-          }
+        val allCredits = remember(credits, extraAdhkarCredits) {
+          val existingIds = credits.mapTo(HashSet()) { it.id }
+          val extras = extraAdhkarCredits.filter { it.id !in existingIds }
+          if (extras.isEmpty()) credits else credits + extras
         }
         for (src in allCredits) {
           Surface(

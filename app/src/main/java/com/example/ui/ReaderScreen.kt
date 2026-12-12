@@ -461,6 +461,7 @@ private fun ReaderScreenContent(
       controller.hide(WindowInsetsCompat.Type.systemBars())
     }
     prayerViewModel.refreshAlarmsAndNotification()
+    adhkarViewModel.onAppStarted()
   }
 
   LaunchedEffect(hasPromptedNotificationPermission) {
@@ -937,8 +938,10 @@ private fun ReaderScreenContent(
                 )
               }
               isAdhkarOpen -> {
+                val adhkarPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
                 AdhkarHomeScreen(
                   uiState = adhkarUiState,
+                  todayPrayerRecord = adhkarPrayerUiState.todayRecord,
                   applyBottomNavInsets = true,
                   onSearchQueryChanged = adhkarViewModel::updateSearchQuery,
                   onRetryLoad = adhkarViewModel::retryLoadCatalog,
@@ -996,8 +999,10 @@ private fun ReaderScreenContent(
                 )
               }
               isAdhkarOpen -> {
+                val adhkarPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
                 AdhkarHomeScreen(
                   uiState = adhkarUiState,
+                  todayPrayerRecord = adhkarPrayerUiState.todayRecord,
                   applyBottomNavInsets = false,
                   onSearchQueryChanged = adhkarViewModel::updateSearchQuery,
                   onRetryLoad = adhkarViewModel::retryLoadCatalog,
@@ -1054,6 +1059,7 @@ private fun ReaderScreenContent(
           activeAdhkarInitialItemId = null
         },
         onOpenSettings = { showAdhkarSettingsSheet = true },
+        onFontSizeChange = adhkarViewModel::setFontSizeSp,
         onToggleCategoryFavorite = adhkarViewModel::toggleFavoriteCategory,
         onToggleListViewMode = adhkarViewModel::setListViewMode,
         onTapCounter = adhkarViewModel::tapItemCounter,
@@ -1331,14 +1337,13 @@ private fun ReaderScreenContent(
     if (showAdhkarSettingsSheet) {
       AdhkarSettingsSheet(
         settings = adhkarUiState.settings,
-        hasEnglishContent = adhkarUiState.hasEnglishContent,
         catalog = adhkarUiState.catalog,
         onFontSizeChange = adhkarViewModel::setFontSizeSp,
         onHapticChange = adhkarViewModel::setHapticOnTap,
         onAutoAdvanceChange = adhkarViewModel::setAutoAdvanceOnComplete,
         onDailyResetChange = adhkarViewModel::setDailyResetEnabled,
         onKeepScreenOnChange = adhkarViewModel::setKeepScreenOn,
-        onDisplayLanguageChange = adhkarViewModel::setDisplayLanguage,
+        onShowEnglishAndTranslitChange = adhkarViewModel::setShowEnglishAndTransliteration,
         onDismiss = { showAdhkarSettingsSheet = false },
       )
     }
@@ -1495,28 +1500,35 @@ private fun ReaderScreenContent(
 
     if (showCreditsDialog) {
       val adhkarCat = adhkarUiState.catalog
-      val extraAdhkarCredit = remember(adhkarCat) {
-        if (adhkarCat != null &&
-          (adhkarCat.source.isNotBlank() || adhkarCat.sourceUrl.isNotBlank() || adhkarCat.license.isNotBlank())
-        ) {
-          com.example.data.quran.CreditSourceInfo(
-            id = "adhkar_json_source",
-            title = "الأذكار",
-            organization = adhkarCat.source,
-            url = adhkarCat.sourceUrl,
-            license = adhkarCat.license,
-            usage = "نصوص الأذكار والأدعية وتخريجاتها",
-          )
-        } else {
-          null
+      val extraAdhkarCredits = remember(adhkarCat) {
+        val seenExtra = adhkarCat?.extraSources?.firstOrNull {
+          it.id.equals("seen", ignoreCase = true) || it.titleAr.contains("Seen", ignoreCase = true)
         }
+        listOf(
+          com.example.data.quran.CreditSourceInfo(
+            id = "adhkar_hisn_almuslim",
+            title = "Hisn al-Muslim by Sa'id bin Ali bin Wahf Al-Qahtani (data from github.com/rn0x/hisn_almuslim_json)",
+            organization = "حصن المسلم — سعيد بن علي بن وهف القحطاني",
+            url = adhkarCat?.sourceUrl?.takeIf { it.isNotBlank() } ?: "https://github.com/rn0x/hisn_almuslim_json",
+            license = adhkarCat?.license?.takeIf { it.isNotBlank() } ?: "راجع صفحة المصدر",
+            usage = "نصوص الأذكار والأدعية وتخريجاتها",
+          ),
+          com.example.data.quran.CreditSourceInfo(
+            id = "adhkar_seen_arabic",
+            title = "Morning & Evening Adhkar database by Seen Arabic (MIT License)",
+            organization = "قاعدة أذكار الصباح والمساء — Seen Arabic",
+            url = seenExtra?.url?.takeIf { it.isNotBlank() } ?: "https://github.com/Seen-Arabic/Morning-And-Evening-Adhkar-DB",
+            license = seenExtra?.license?.takeIf { it.isNotBlank() } ?: "MIT License",
+            usage = "أذكار الصباح والمساء والترجمة والنطق الصوتي والفضل والمصادر",
+          ),
+        )
       }
       CreditsAndIntegrityDialog(
         credits = uiState.credits,
         assetHashes = uiState.assetHashes,
         tajweedRenderPathLabel = uiState.tajweedRenderPathLabel,
         androidApiLevelText = uiState.androidApiLevelText,
-        extraAdhkarCredit = extraAdhkarCredit,
+        extraAdhkarCredits = extraAdhkarCredits,
         onDismiss = { showCreditsDialog = false },
       )
     }
