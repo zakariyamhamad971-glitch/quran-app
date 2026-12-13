@@ -17,11 +17,13 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mosque
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -59,6 +61,13 @@ enum class AppSection(
     testTag = "nav_tab_prayers",
     selectedIcon = Icons.Filled.Mosque,
     unselectedIcon = Icons.Outlined.Mosque,
+  ),
+  YOUR_DAY(
+    route = "your_day",
+    labelAr = "يومك",
+    testTag = "nav_tab_your_day",
+    selectedIcon = Icons.Filled.Today,
+    unselectedIcon = Icons.Outlined.Today,
   ),
   QURAN(
     route = "quran",
@@ -146,8 +155,9 @@ fun QabasatBottomNavigationBar(
               text = section.labelAr,
               style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
               ),
+              softWrap = false,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )

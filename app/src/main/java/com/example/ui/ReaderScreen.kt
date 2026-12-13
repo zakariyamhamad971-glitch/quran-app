@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -129,9 +131,11 @@ import com.example.data.prayer.PrayerAlarmConfig
 import com.example.data.prayer.PrayerAlarmMode
 import com.example.data.prayer.PrayerType
 import com.example.data.prayer.buildAlarmConfigForMuezzinRecording
+import com.example.MainActivity
 import com.example.data.prefs.BackgroundTheme
 import com.example.data.prefs.ExtendedPdfPageSizeMode
 import com.example.data.prefs.PageViewMode
+import com.example.data.prefs.ReaderPreferences
 import com.example.data.quran.MushafDownloadState
 import com.example.data.quran.MushafEdition
 import com.example.data.quran.MushafRegistry
@@ -140,13 +144,22 @@ import com.example.player.AudioPlaybackUiState
 import com.example.ui.components.AdhanAlarmsManagementSheet
 import com.example.ui.components.AdhkarCategoryScreen
 import com.example.ui.components.AdhkarHomeScreen
+import com.example.ui.components.AdhkarRoute
 import com.example.ui.components.AdhkarSettingsSheet
+import com.example.ui.components.rememberAdhkarNavState
 import com.example.ui.components.AudioPickerSheetMode
 import com.example.ui.components.CompactDockedAudioPlayer
 import com.example.ui.components.CompactRecitersPopup
 import com.example.ui.components.CreditsAndIntegrityDialog
 import com.example.ui.components.FullScreenQuranIndex
 import com.example.ui.components.InsightsSourceFilter
+import com.example.data.adhkar.AdhkarReminderCategoryResolver
+import com.example.data.adhkar.AdhkarReminderType
+import com.example.data.bookmarks.BookmarkColorTag
+import com.example.ui.components.AdhkarRemindersScreen
+import com.example.ui.components.BookmarkNoteEditorDialog
+import com.example.ui.components.BookmarksNotesScreen
+import com.example.ui.components.KhatmaScreen
 import com.example.ui.components.MuadhinPickerSheet
 import com.example.ui.components.MushafPageFrame
 import com.example.ui.components.MushafSelectorScreen
@@ -163,20 +176,30 @@ import com.example.ui.components.ReciterPickerSheet
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TafsirTranslationsManagerScreen
 import com.example.ui.components.TajweedLegendSheet
+import com.example.ui.components.TasbihScreen
 import com.example.ui.components.VerseInsightsSheet
+import com.example.ui.components.YourDayScreen
+import com.example.ui.components.qabasatPageEnterTransition
+import com.example.ui.components.qabasatPageExitTransition
 import com.example.ui.components.rememberNotificationPermissionRequester
+import com.example.ui.components.rememberShouldReduceAnimations
 import com.example.ui.navigation.AppSection
 import com.example.ui.navigation.QabasatBottomNavigationBar
 import com.example.ui.navigation.QabasatSideNavigationRail
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatNightGold
 import com.example.update.AppUpdateState
+import com.example.viewmodel.AdhkarRemindersViewModel
 import com.example.viewmodel.AdhkarViewModel
+import com.example.viewmodel.BookmarksNotesViewModel
+import com.example.viewmodel.KhatmaActiveMushafInfo
+import com.example.viewmodel.KhatmaViewModel
 import com.example.viewmodel.OtherRiwayaChooserUiState
 import com.example.viewmodel.PageLoadState
 import com.example.viewmodel.PrayerTimesViewModel
 import com.example.viewmodel.QabasatViewModel
 import com.example.viewmodel.QiblaViewModel
+import com.example.viewmodel.TasbihViewModel
 import com.example.viewmodel.VerseInsightsUiState
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -186,6 +209,19 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val MUSHAF_PAGE_ASPECT_RATIO = 0.62f
+
+private data class ReaderBookmarkNoteDraft(
+  val surahId: Int,
+  val surahNameAr: String,
+  val ayahNumber: Int,
+  val pageNumber: Int,
+  val mushafKey: String,
+  val mushafId: String,
+  val mushafIsPdf: Boolean,
+  val mushafLabel: String,
+  val existingNote: String,
+  val existingColor: BookmarkColorTag,
+)
 
 private enum class ReaderAudioSheet {
   RECITERS,
@@ -237,9 +273,17 @@ private fun ReaderScreenContent(
   prayerViewModel: PrayerTimesViewModel = viewModel(),
   qiblaViewModel: QiblaViewModel = viewModel(),
   adhkarViewModel: AdhkarViewModel = viewModel(),
+  khatmaViewModel: KhatmaViewModel = viewModel(),
+  adhkarRemindersViewModel: AdhkarRemindersViewModel = viewModel(),
+  bookmarksNotesViewModel: BookmarksNotesViewModel = viewModel(),
+  tasbihViewModel: TasbihViewModel = viewModel(),
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val adhkarUiState by adhkarViewModel.uiState.collectAsStateWithLifecycle()
+  val khatmaUiState by khatmaViewModel.uiState.collectAsStateWithLifecycle()
+  val adhkarRemindersUiState by adhkarRemindersViewModel.uiState.collectAsStateWithLifecycle()
+  val bookmarksNotesUiState by bookmarksNotesViewModel.uiState.collectAsStateWithLifecycle()
+  val tasbihUiState by tasbihViewModel.uiState.collectAsStateWithLifecycle()
   val downloadedKeys by viewModel.downloadedAudioKeys.collectAsStateWithLifecycle()
   val downloadProgress by viewModel.audioDownloadProgress.collectAsStateWithLifecycle()
   val audioReciterSummaries by viewModel.audioReciterSummaries.collectAsStateWithLifecycle()
@@ -271,10 +315,18 @@ private fun ReaderScreenContent(
   }
 
   var isHomeOpen by rememberSaveable { mutableStateOf(true) }
+  var isYourDayOpen by rememberSaveable { mutableStateOf(false) }
+  var openedChildFromYourDay by rememberSaveable { mutableStateOf(false) }
   var isQiblaOpen by rememberSaveable { mutableStateOf(false) }
   var isAdhkarOpen by rememberSaveable { mutableStateOf(false) }
-  var activeAdhkarCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
-  var activeAdhkarInitialItemId by rememberSaveable { mutableStateOf<String?>(null) }
+  var isKhatmaOpen by rememberSaveable { mutableStateOf(false) }
+  var isAdhkarRemindersOpen by rememberSaveable { mutableStateOf(false) }
+  var isBookmarksNotesOpen by rememberSaveable { mutableStateOf(false) }
+  var isTasbihOpen by rememberSaveable { mutableStateOf(false) }
+  var pendingBookmarkNoteDraft by remember { mutableStateOf<ReaderBookmarkNoteDraft?>(null) }
+  val reduceAnimations = rememberShouldReduceAnimations()
+  val adhkarNavState = rememberAdhkarNavState()
+  val activeAdhkarCategoryRoute = adhkarNavState.currentRoute as? AdhkarRoute.Category
   var showAdhkarSettingsSheet by rememberSaveable { mutableStateOf(false) }
   var isIndexOpen by rememberSaveable { mutableStateOf(false) }
   var hasSelectedSurah by rememberSaveable { mutableStateOf(false) }
@@ -326,14 +378,19 @@ private fun ReaderScreenContent(
       isCompactPlayerDocked = true
     }
   }
-  LaunchedEffect(isChromeVisible, isIndexOpen, isHomeOpen, isQiblaOpen, isAdhkarOpen) {
-    if (!isChromeVisible || isIndexOpen || isHomeOpen || isQiblaOpen || isAdhkarOpen) {
+  LaunchedEffect(isChromeVisible, isIndexOpen, isHomeOpen, isYourDayOpen, isQiblaOpen, isAdhkarOpen, isKhatmaOpen, isAdhkarRemindersOpen, isBookmarksNotesOpen, isTasbihOpen) {
+    if (!isChromeVisible || isIndexOpen || isHomeOpen || isYourDayOpen || isQiblaOpen || isAdhkarOpen || isKhatmaOpen || isAdhkarRemindersOpen || isBookmarksNotesOpen || isTasbihOpen) {
       showCompactReciterPopup = false
     }
   }
   LaunchedEffect(isAdhkarOpen) {
     if (isAdhkarOpen) {
       adhkarViewModel.onAdhkarSectionOpened()
+    }
+  }
+  LaunchedEffect(isTasbihOpen) {
+    if (isTasbihOpen) {
+      tasbihViewModel.refreshTodayStats()
     }
   }
 
@@ -414,8 +471,13 @@ private fun ReaderScreenContent(
 
   val isQuranScreenVisible =
     !isHomeOpen &&
+    !isYourDayOpen &&
     !isQiblaOpen &&
     !isAdhkarOpen &&
+    !isKhatmaOpen &&
+    !isAdhkarRemindersOpen &&
+    !isBookmarksNotesOpen &&
+    !isTasbihOpen &&
     !showMushafsManager &&
     pendingMushafDestination == null &&
     !showSettingsSheet &&
@@ -427,7 +489,12 @@ private fun ReaderScreenContent(
   val isAdhkarScreenVisible =
     isAdhkarOpen &&
     !isHomeOpen &&
+    !isYourDayOpen &&
     !isQiblaOpen &&
+    !isKhatmaOpen &&
+    !isAdhkarRemindersOpen &&
+    !isBookmarksNotesOpen &&
+    !isTasbihOpen &&
     !isIndexOpen &&
     !showMushafsManager &&
     pendingMushafDestination == null &&
@@ -437,7 +504,89 @@ private fun ReaderScreenContent(
     editingAdhanPrayer == null &&
     adhkarUiState.settings.keepScreenOn
 
-  val shouldKeepScreenOn = isAppResumed && (isQuranScreenVisible || isAdhkarScreenVisible)
+  val isTasbihScreenVisible =
+    isTasbihOpen &&
+    !isIndexOpen &&
+    !isKhatmaOpen &&
+    !isAdhkarRemindersOpen &&
+    !isBookmarksNotesOpen &&
+    !showMushafsManager &&
+    pendingMushafDestination == null &&
+    !showSettingsSheet &&
+    !showAdhanSettingsSheet &&
+    !showMuadhinsSheetFromSettings &&
+    editingAdhanPrayer == null &&
+    tasbihUiState.keepScreenOn
+
+  val shouldKeepScreenOn = isAppResumed && (isQuranScreenVisible || isAdhkarScreenVisible || isTasbihScreenVisible)
+
+  val textMushafMeta = remember(uiState.mushafEdition) { MushafRegistry.getByEdition(uiState.mushafEdition) }
+  val activeMushafIdResolved = if (uiState.activeMushafIsPdf) {
+    uiState.activePdfMushafId.orEmpty()
+  } else {
+    textMushafMeta.id
+  }
+  val activeMushafKeyResolved = ReaderPreferences.mushafAudioKey(
+    activeMushafIsPdf = uiState.activeMushafIsPdf,
+    activePdfMushafId = uiState.activePdfMushafId,
+    activeTextMushafId = textMushafMeta.id,
+  )
+  val activeMushafLabelResolved = if (uiState.activeMushafIsPdf) {
+    uiState.activePdfEntry?.riwayaAr?.takeIf { it.isNotBlank() } ?: "مصحف القراءات"
+  } else {
+    textMushafMeta.title
+  }
+
+  LaunchedEffect(Unit) {
+    khatmaViewModel.attachVerseEndpointsProvider(viewModel::getCachedPageVerseEndpoints)
+    bookmarksNotesViewModel.attachVerseSnippetProvider(viewModel::getLocalCachedVerseSnippet)
+  }
+
+  LaunchedEffect(
+    activeMushafKeyResolved,
+    activeMushafIdResolved,
+    uiState.activeMushafIsPdf,
+    activeMushafLabelResolved,
+    uiState.activeMushafTotalPages,
+    uiState.currentPage,
+    uiState.activeMushafHasPageToAyahMapping,
+    uiState.effectiveIndexSurahs,
+  ) {
+    khatmaViewModel.syncActiveMushaf(
+      KhatmaActiveMushafInfo(
+        mushafKey = activeMushafKeyResolved,
+        mushafId = activeMushafIdResolved,
+        mushafIsPdf = uiState.activeMushafIsPdf,
+        mushafLabel = activeMushafLabelResolved,
+        totalPages = uiState.activeMushafTotalPages,
+        currentPage = uiState.currentPage,
+        hasPageToAyahMapping = uiState.activeMushafHasPageToAyahMapping,
+        surahs = uiState.effectiveIndexSurahs,
+      ),
+    )
+  }
+
+  val isReaderActuallyVisible =
+    isQuranScreenVisible &&
+      !isIndexOpen &&
+      hasDownloadedMushaf
+
+  LaunchedEffect(activeMushafKeyResolved, uiState.currentPage, isReaderActuallyVisible) {
+    khatmaViewModel.onReaderPageVisited(
+      mushafKey = activeMushafKeyResolved,
+      page = uiState.currentPage,
+      isReaderVisible = isReaderActuallyVisible,
+    )
+  }
+
+  var lastHandledAutoKhatmaEventId by remember { mutableStateOf(0L) }
+  LaunchedEffect(khatmaUiState.autoCompletedEventId) {
+    val eventId = khatmaUiState.autoCompletedEventId
+    if (eventId > 0L && eventId != lastHandledAutoKhatmaEventId) {
+      lastHandledAutoKhatmaEventId = eventId
+      Toast.makeText(context, "ما شاء الله! أتممت ورد اليوم", Toast.LENGTH_SHORT).show()
+    }
+  }
 
   DisposableEffect(view, shouldKeepScreenOn) {
     view.keepScreenOn = shouldKeepScreenOn
@@ -487,17 +636,25 @@ private fun ReaderScreenContent(
       pendingMushafDestination = null
       when (destination) {
         PendingMushafDestination.INDEX -> {
+          isYourDayOpen = false
+          openedChildFromYourDay = false
           isQiblaOpen = false
           isAdhkarOpen = false
-          activeAdhkarCategoryId = null
+          isKhatmaOpen = false
+          isAdhkarRemindersOpen = false
+          adhkarNavState.resetToHome()
           isHomeOpen = false
           isIndexOpen = true
         }
         PendingMushafDestination.READER -> {
           hasSelectedSurah = true
+          isYourDayOpen = false
+          openedChildFromYourDay = false
           isQiblaOpen = false
           isAdhkarOpen = false
-          activeAdhkarCategoryId = null
+          isKhatmaOpen = false
+          isAdhkarRemindersOpen = false
+          adhkarNavState.resetToHome()
           isHomeOpen = false
           isIndexOpen = false
           viewModel.ensureCurrentPageLoaded()
@@ -519,44 +676,93 @@ private fun ReaderScreenContent(
     editingAdhanPrayer = null
     showCompactReciterPopup = false
     activeAudioSheet = null
+    isYourDayOpen = false
+    openedChildFromYourDay = false
     isAdhkarOpen = false
-    activeAdhkarCategoryId = null
-    activeAdhkarInitialItemId = null
-    if (!req.openReader) {
-      isQiblaOpen = false
-      isIndexOpen = false
-      isHomeOpen = true
-    } else {
-      val opened = viewModel.openFromWidget(
-        isPdf = req.isPdf,
-        mushafId = req.mushafId,
-        pageIndex = req.pageIndex,
-      )
-      if (opened) {
-        hasSelectedSurah = true
-        isQiblaOpen = false
-        isHomeOpen = false
-        isIndexOpen = false
-      } else {
+    isKhatmaOpen = false
+    isAdhkarRemindersOpen = false
+    isBookmarksNotesOpen = false
+    isTasbihOpen = false
+    adhkarNavState.resetToHome()
+    when {
+      req.appDestination == MainActivity.DEST_KHATMA -> {
         isQiblaOpen = false
         isIndexOpen = false
         isHomeOpen = true
+        isKhatmaOpen = true
+      }
+      req.appDestination == MainActivity.DEST_ADHKAR_CATEGORY -> {
+        val rawCatId = req.adhkarCategoryId?.takeIf { it.isNotBlank() }
+          ?: AdhkarReminderType.AFTER_PRAYER_CATEGORY_ID
+        val resolvedCatId = if (rawCatId == AdhkarReminderType.AFTER_PRAYER_CATEGORY_ID) {
+          AdhkarReminderCategoryResolver.resolveCategoryId(
+            type = AdhkarReminderType.AFTER_PRAYER,
+            catalog = adhkarUiState.catalog,
+          )
+        } else {
+          rawCatId
+        }
+        isHomeOpen = false
+        isQiblaOpen = false
+        isIndexOpen = false
+        isAdhkarOpen = true
+        adhkarViewModel.onAdhkarSectionOpened()
+        adhkarViewModel.markCategoryOpened(resolvedCatId)
+        adhkarNavState.openCategory(resolvedCatId, null)
+      }
+      !req.openReader -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+      }
+      else -> {
+        val opened = viewModel.openFromWidget(
+          isPdf = req.isPdf,
+          mushafId = req.mushafId,
+          pageIndex = req.pageIndex,
+        )
+        if (opened) {
+          hasSelectedSurah = true
+          isQiblaOpen = false
+          isHomeOpen = false
+          isIndexOpen = false
+        } else {
+          isQiblaOpen = false
+          isIndexOpen = false
+          isHomeOpen = true
+        }
       }
     }
     onConsumeWidgetNavRequest()
   }
 
-  BackHandler(enabled = isQiblaOpen && !isIndexOpen) {
+  BackHandler(enabled = isYourDayOpen && !isIndexOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen) {
+    isYourDayOpen = false
+    openedChildFromYourDay = false
+    isHomeOpen = true
+  }
+
+  BackHandler(enabled = isQiblaOpen && !isIndexOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen) {
     isQiblaOpen = false
-    isHomeOpen = true
+    if (openedChildFromYourDay) {
+      openedChildFromYourDay = false
+      isYourDayOpen = true
+    } else {
+      isHomeOpen = true
+    }
   }
 
-  BackHandler(enabled = isAdhkarOpen && !isIndexOpen && activeAdhkarCategoryId == null) {
+  BackHandler(enabled = isAdhkarOpen && !isIndexOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !adhkarNavState.canPop) {
     isAdhkarOpen = false
-    isHomeOpen = true
+    if (openedChildFromYourDay) {
+      openedChildFromYourDay = false
+      isYourDayOpen = true
+    } else {
+      isHomeOpen = true
+    }
   }
 
-  BackHandler(enabled = !isHomeOpen && !isQiblaOpen && !isAdhkarOpen) {
+  BackHandler(enabled = !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen) {
     when {
       isInsightsOpen -> viewModel.dismissVerseInsights()
       selectedVerseKeys.isNotEmpty() -> viewModel.clearVerseSelection()
@@ -605,12 +811,17 @@ private fun ReaderScreenContent(
     LaunchedEffect(
       visiblePagesSet,
       isHomeOpen,
+      isYourDayOpen,
       isIndexOpen,
       isQiblaOpen,
       isAdhkarOpen,
+      isKhatmaOpen,
+      isAdhkarRemindersOpen,
+      isBookmarksNotesOpen,
+      isTasbihOpen,
       uiState.suppressMadinahMetadataForActivePdf,
     ) {
-      if (isHomeOpen || isIndexOpen || isQiblaOpen || isAdhkarOpen || uiState.suppressMadinahMetadataForActivePdf) {
+      if (isHomeOpen || isYourDayOpen || isIndexOpen || isQiblaOpen || isAdhkarOpen || isKhatmaOpen || isAdhkarRemindersOpen || isBookmarksNotesOpen || isTasbihOpen || uiState.suppressMadinahMetadataForActivePdf) {
         activeQuarterBannerText = null
         return@LaunchedEffect
       }
@@ -680,9 +891,13 @@ private fun ReaderScreenContent(
     val openIndexOrDownload: () -> Unit = {
       if (hasDownloadedMushaf) {
         pendingMushafDestination = null
+        isYourDayOpen = false
+        openedChildFromYourDay = false
         isQiblaOpen = false
         isAdhkarOpen = false
-        activeAdhkarCategoryId = null
+        isKhatmaOpen = false
+        isAdhkarRemindersOpen = false
+        adhkarNavState.resetToHome()
         isHomeOpen = false
         isIndexOpen = true
       } else {
@@ -693,9 +908,13 @@ private fun ReaderScreenContent(
       if (hasDownloadedMushaf) {
         pendingMushafDestination = null
         hasSelectedSurah = true
+        isYourDayOpen = false
+        openedChildFromYourDay = false
         isQiblaOpen = false
         isAdhkarOpen = false
-        activeAdhkarCategoryId = null
+        isKhatmaOpen = false
+        isAdhkarRemindersOpen = false
+        adhkarNavState.resetToHome()
         isHomeOpen = false
         isIndexOpen = false
         viewModel.ensureCurrentPageLoaded()
@@ -705,7 +924,7 @@ private fun ReaderScreenContent(
     }
 
     // Main Mushaf page area stays fixed unless shifted upward to keep selected ayahs visible above insights sheet
-    if (((!isHomeOpen && !isIndexOpen && !isQiblaOpen && !isAdhkarOpen) || hasSelectedSurah) && hasDownloadedMushaf) {
+    if (((!isHomeOpen && !isYourDayOpen && !isIndexOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen) || hasSelectedSurah) && hasDownloadedMushaf) {
       androidx.compose.runtime.key(
         uiState.activeMushafIsPdf,
         uiState.activePdfMushafId,
@@ -744,7 +963,7 @@ private fun ReaderScreenContent(
 
       // Top overlay bar (slides down from top without shifting the page)
       AnimatedVisibility(
-        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isQiblaOpen && !isAdhkarOpen,
+        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen,
         enter = slideInVertically(animationSpec = tween(durationMillis = 240)) { -it } +
           fadeIn(animationSpec = tween(durationMillis = 180)),
         exit = slideOutVertically(animationSpec = tween(durationMillis = 220)) { -it } +
@@ -763,6 +982,36 @@ private fun ReaderScreenContent(
               viewModel.loadPdfManifest()
               showMushafsManager = true
             }
+          },
+          onAddPageBookmarkNote = {
+            val currentPage = uiState.currentPage
+            val surahForPage = if (uiState.suppressMadinahMetadataForActivePdf) {
+              null
+            } else {
+              uiState.effectiveIndexSurahs.lastOrNull { s ->
+                currentPage in s.startPage..s.endPage
+              }
+            }
+            val surahId = surahForPage?.id ?: 0
+            val surahName = surahForPage?.nameArabic.orEmpty()
+            val existing = bookmarksNotesViewModel.findExistingEntry(
+              mushafKey = activeMushafKeyResolved,
+              surahId = surahId,
+              ayahNumber = 0,
+              pageNumber = currentPage,
+            )
+            pendingBookmarkNoteDraft = ReaderBookmarkNoteDraft(
+              surahId = surahId,
+              surahNameAr = surahName,
+              ayahNumber = 0,
+              pageNumber = currentPage,
+              mushafKey = activeMushafKeyResolved,
+              mushafId = activeMushafIdResolved,
+              mushafIsPdf = uiState.activeMushafIsPdf,
+              mushafLabel = activeMushafLabelResolved,
+              existingNote = existing?.noteText.orEmpty(),
+              existingColor = existing?.colorTag ?: BookmarkColorTag.GOLD,
+            )
           },
           onOpenSettings = remember { { showSettingsSheet = true } },
           onOpenTajweedLegend = remember(viewModel) {
@@ -783,7 +1032,7 @@ private fun ReaderScreenContent(
 
       // Bottom audio overlay: docked compact player (plus anchored reciters popup) above the two round buttons
       AnimatedVisibility(
-        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isQiblaOpen && !isAdhkarOpen,
+        visible = isChromeVisible && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen,
         enter = slideInVertically(animationSpec = tween(durationMillis = 240)) { it } +
           fadeIn(animationSpec = tween(durationMillis = 180)),
         exit = slideOutVertically(animationSpec = tween(durationMillis = 220)) { it } +
@@ -860,15 +1109,23 @@ private fun ReaderScreenContent(
       }
     }
 
-    val activeAdhkarCategory = remember(adhkarUiState, activeAdhkarCategoryId) {
-      activeAdhkarCategoryId?.let { adhkarUiState.findCategoryById(it) }
+    val activeAdhkarCategory = remember(adhkarUiState, activeAdhkarCategoryRoute) {
+      activeAdhkarCategoryRoute?.let { route ->
+        adhkarUiState.findCategoryById(route.categoryId)
+          ?: if (route.categoryId == AdhkarReminderType.AFTER_PRAYER_CATEGORY_ID) {
+            adhkarUiState.catalog?.visibleCategories?.firstOrNull { it.titleAr.contains("بعد السلام") }
+          } else {
+            null
+          }
+      }
     }
 
-    if ((isHomeOpen || isQiblaOpen || (isAdhkarOpen && activeAdhkarCategory == null)) && !isIndexOpen) {
+    if ((isHomeOpen || isYourDayOpen || isQiblaOpen || (isAdhkarOpen && activeAdhkarCategoryRoute == null)) && !isIndexOpen) {
       val useSideRail = maxWidth >= 600.dp && maxWidth > maxHeight
       val activeNavSection = when {
         showSettingsSheet -> AppSection.SETTINGS
         showAdhanSettingsSheet -> AppSection.ALARMS
+        isYourDayOpen -> AppSection.YOUR_DAY
         isAdhkarOpen -> AppSection.ADHKAR
         isQiblaOpen -> AppSection.QIBLA
         else -> AppSection.PRAYERS
@@ -876,11 +1133,30 @@ private fun ReaderScreenContent(
       val onSelectNavSection: (AppSection) -> Unit = { section ->
         when (section) {
           AppSection.PRAYERS -> {
+            isYourDayOpen = false
+            openedChildFromYourDay = false
             isQiblaOpen = false
             isAdhkarOpen = false
-            activeAdhkarCategoryId = null
+            isKhatmaOpen = false
+            isAdhkarRemindersOpen = false
+            isBookmarksNotesOpen = false
+            isTasbihOpen = false
+            adhkarNavState.resetToHome()
             isIndexOpen = false
             isHomeOpen = true
+          }
+          AppSection.YOUR_DAY -> {
+            isHomeOpen = false
+            openedChildFromYourDay = false
+            isQiblaOpen = false
+            isAdhkarOpen = false
+            isKhatmaOpen = false
+            isAdhkarRemindersOpen = false
+            isBookmarksNotesOpen = false
+            isTasbihOpen = false
+            adhkarNavState.resetToHome()
+            isIndexOpen = false
+            isYourDayOpen = true
           }
           AppSection.QURAN -> {
             if (hasSelectedSurah) {
@@ -891,17 +1167,28 @@ private fun ReaderScreenContent(
           }
           AppSection.QIBLA -> {
             isHomeOpen = false
+            isYourDayOpen = false
+            openedChildFromYourDay = false
             isAdhkarOpen = false
-            activeAdhkarCategoryId = null
+            isKhatmaOpen = false
+            isAdhkarRemindersOpen = false
+            isBookmarksNotesOpen = false
+            isTasbihOpen = false
+            adhkarNavState.resetToHome()
             isIndexOpen = false
             isQiblaOpen = true
           }
           AppSection.ADHKAR -> {
             isHomeOpen = false
+            isYourDayOpen = false
+            openedChildFromYourDay = false
             isQiblaOpen = false
+            isKhatmaOpen = false
+            isAdhkarRemindersOpen = false
+            isBookmarksNotesOpen = false
+            isTasbihOpen = false
             isIndexOpen = false
-            activeAdhkarCategoryId = null
-            activeAdhkarInitialItemId = null
+            adhkarNavState.resetToHome()
             isAdhkarOpen = true
           }
           AppSection.ALARMS -> {
@@ -914,6 +1201,52 @@ private fun ReaderScreenContent(
       }
 
       val isDarkNavSurface = isQiblaOpen || isDarkTheme
+      val onStartYourDayWird: (com.example.data.khatma.KhatmaPlan, Int) -> Unit = { plan, startPage ->
+        coroutineScope.launch {
+          val opened = viewModel.openFromWidget(
+            isPdf = plan.mushafIsPdf,
+            mushafId = plan.mushafId,
+            pageIndex = startPage,
+          )
+          if (opened) {
+            hasSelectedSurah = true
+            isHomeOpen = false
+            isYourDayOpen = false
+            openedChildFromYourDay = false
+            isQiblaOpen = false
+            isAdhkarOpen = false
+            adhkarNavState.resetToHome()
+            isIndexOpen = false
+          } else {
+            Toast.makeText(
+              context,
+              "تعذر فتح المصحف المحدد للختمة",
+              Toast.LENGTH_SHORT,
+            ).show()
+          }
+        }
+      }
+      val onOpenYourDayCurrentAdhkar: (String) -> Unit = { catId ->
+        openedChildFromYourDay = true
+        isYourDayOpen = false
+        isHomeOpen = false
+        isQiblaOpen = false
+        isAdhkarOpen = true
+        adhkarNavState.resetToHome()
+        adhkarViewModel.onAdhkarSectionOpened()
+        adhkarViewModel.markCategoryOpened(catId)
+        adhkarNavState.openCategory(catId, null)
+      }
+      val onBackFromQibla: () -> Unit = {
+        isQiblaOpen = false
+        if (openedChildFromYourDay) {
+          openedChildFromYourDay = false
+          isYourDayOpen = true
+        } else {
+          isHomeOpen = true
+        }
+      }
+
       if (useSideRail) {
         Row(modifier = Modifier.fillMaxSize()) {
           QabasatSideNavigationRail(
@@ -927,13 +1260,38 @@ private fun ReaderScreenContent(
               .fillMaxHeight(),
           ) {
             when {
+              isYourDayOpen -> {
+                val dayPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
+                val dayQiblaUiState by qiblaViewModel.uiState.collectAsStateWithLifecycle()
+                YourDayScreen(
+                  prayerUiState = dayPrayerUiState,
+                  khatmaUiState = khatmaUiState,
+                  adhkarUiState = adhkarUiState,
+                  qiblaUiState = dayQiblaUiState,
+                  isDarkTheme = isDarkTheme,
+                  applyBottomNavInsets = true,
+                  onOpenPrayers = {
+                    openedChildFromYourDay = false
+                    isYourDayOpen = false
+                    isHomeOpen = true
+                  },
+                  onStartDailyWird = onStartYourDayWird,
+                  onOpenKhatma = { isKhatmaOpen = true },
+                  onOpenCurrentAdhkar = onOpenYourDayCurrentAdhkar,
+                  onOpenQibla = {
+                    openedChildFromYourDay = true
+                    isYourDayOpen = false
+                    isQiblaOpen = true
+                  },
+                  onOpenAdhkarReminders = { isAdhkarRemindersOpen = true },
+                  onOpenBookmarks = { isBookmarksNotesOpen = true },
+                  onOpenTasbih = { isTasbihOpen = true },
+                )
+              }
               isQiblaOpen -> {
                 QiblaScreen(
                   viewModel = qiblaViewModel,
-                  onBack = {
-                    isQiblaOpen = false
-                    isHomeOpen = true
-                  },
+                  onBack = onBackFromQibla,
                   applyBottomNavInsets = true,
                 )
               }
@@ -941,14 +1299,14 @@ private fun ReaderScreenContent(
                 val adhkarPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
                 AdhkarHomeScreen(
                   uiState = adhkarUiState,
+                  navState = adhkarNavState,
                   todayPrayerRecord = adhkarPrayerUiState.todayRecord,
                   applyBottomNavInsets = true,
                   onSearchQueryChanged = adhkarViewModel::updateSearchQuery,
                   onRetryLoad = adhkarViewModel::retryLoadCatalog,
                   onOpenCategory = { catId, itemId ->
                     adhkarViewModel.markCategoryOpened(catId)
-                    activeAdhkarInitialItemId = itemId
-                    activeAdhkarCategoryId = catId
+                    adhkarNavState.openCategory(catId, itemId)
                   },
                   onToggleFavoriteCategory = adhkarViewModel::toggleFavoriteCategory,
                   onToggleFavoriteItem = adhkarViewModel::toggleFavoriteItem,
@@ -971,6 +1329,7 @@ private fun ReaderScreenContent(
                   onResumeReader = openReaderOrDownload,
                   onOpenAppSettings = { showSettingsSheet = true },
                   onOpenQibla = {
+                    openedChildFromYourDay = false
                     isHomeOpen = false
                     isQiblaOpen = true
                   },
@@ -988,13 +1347,38 @@ private fun ReaderScreenContent(
               .fillMaxWidth(),
           ) {
             when {
+              isYourDayOpen -> {
+                val dayPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
+                val dayQiblaUiState by qiblaViewModel.uiState.collectAsStateWithLifecycle()
+                YourDayScreen(
+                  prayerUiState = dayPrayerUiState,
+                  khatmaUiState = khatmaUiState,
+                  adhkarUiState = adhkarUiState,
+                  qiblaUiState = dayQiblaUiState,
+                  isDarkTheme = isDarkTheme,
+                  applyBottomNavInsets = false,
+                  onOpenPrayers = {
+                    openedChildFromYourDay = false
+                    isYourDayOpen = false
+                    isHomeOpen = true
+                  },
+                  onStartDailyWird = onStartYourDayWird,
+                  onOpenKhatma = { isKhatmaOpen = true },
+                  onOpenCurrentAdhkar = onOpenYourDayCurrentAdhkar,
+                  onOpenQibla = {
+                    openedChildFromYourDay = true
+                    isYourDayOpen = false
+                    isQiblaOpen = true
+                  },
+                  onOpenAdhkarReminders = { isAdhkarRemindersOpen = true },
+                  onOpenBookmarks = { isBookmarksNotesOpen = true },
+                  onOpenTasbih = { isTasbihOpen = true },
+                )
+              }
               isQiblaOpen -> {
                 QiblaScreen(
                   viewModel = qiblaViewModel,
-                  onBack = {
-                    isQiblaOpen = false
-                    isHomeOpen = true
-                  },
+                  onBack = onBackFromQibla,
                   applyBottomNavInsets = false,
                 )
               }
@@ -1002,14 +1386,14 @@ private fun ReaderScreenContent(
                 val adhkarPrayerUiState by prayerViewModel.uiState.collectAsStateWithLifecycle()
                 AdhkarHomeScreen(
                   uiState = adhkarUiState,
+                  navState = adhkarNavState,
                   todayPrayerRecord = adhkarPrayerUiState.todayRecord,
                   applyBottomNavInsets = false,
                   onSearchQueryChanged = adhkarViewModel::updateSearchQuery,
                   onRetryLoad = adhkarViewModel::retryLoadCatalog,
                   onOpenCategory = { catId, itemId ->
                     adhkarViewModel.markCategoryOpened(catId)
-                    activeAdhkarInitialItemId = itemId
-                    activeAdhkarCategoryId = catId
+                    adhkarNavState.openCategory(catId, itemId)
                   },
                   onToggleFavoriteCategory = adhkarViewModel::toggleFavoriteCategory,
                   onToggleFavoriteItem = adhkarViewModel::toggleFavoriteItem,
@@ -1032,6 +1416,7 @@ private fun ReaderScreenContent(
                   onResumeReader = openReaderOrDownload,
                   onOpenAppSettings = { showSettingsSheet = true },
                   onOpenQibla = {
+                    openedChildFromYourDay = false
                     isHomeOpen = false
                     isQiblaOpen = true
                   },
@@ -1049,37 +1434,64 @@ private fun ReaderScreenContent(
       }
     }
 
-    if (isAdhkarOpen && activeAdhkarCategory != null && !isIndexOpen) {
-      AdhkarCategoryScreen(
-        category = activeAdhkarCategory,
-        uiState = adhkarUiState,
-        initialItemId = activeAdhkarInitialItemId,
-        onBack = {
-          activeAdhkarCategoryId = null
-          activeAdhkarInitialItemId = null
-        },
-        onOpenSettings = { showAdhkarSettingsSheet = true },
-        onFontSizeChange = adhkarViewModel::setFontSizeSp,
-        onToggleCategoryFavorite = adhkarViewModel::toggleFavoriteCategory,
-        onToggleListViewMode = adhkarViewModel::setListViewMode,
-        onTapCounter = adhkarViewModel::tapItemCounter,
-        onResetItemCounter = adhkarViewModel::resetItemCounter,
-        onResetCategoryCounters = { adhkarViewModel.resetCategoryCounters(activeAdhkarCategory) },
-        onSetCustomTarget = adhkarViewModel::setCustomTargetCount,
-        onToggleItemFavorite = adhkarViewModel::toggleFavoriteItem,
-        onUpsertUserItem = { existingId, textAr, targetCount, noteAr ->
-          adhkarViewModel.upsertUserItem(
-            categoryId = activeAdhkarCategory.id,
-            existingItemId = existingId,
-            textAr = textAr,
-            targetCount = targetCount,
-            noteAr = noteAr,
-          )
-        },
-        onDeleteUserItem = { itemId ->
-          adhkarViewModel.deleteUserItem(activeAdhkarCategory.id, itemId)
-        },
-      )
+    if (isAdhkarOpen && activeAdhkarCategoryRoute != null && !isIndexOpen) {
+      val onPopAdhkarCategoryBack: () -> Unit = {
+        if (openedChildFromYourDay && adhkarNavState.backStack.size <= 2) {
+          openedChildFromYourDay = false
+          isAdhkarOpen = false
+          adhkarNavState.resetToHome()
+          isYourDayOpen = true
+        } else {
+          adhkarNavState.pop()
+        }
+      }
+      if (activeAdhkarCategory != null) {
+        AdhkarCategoryScreen(
+          category = activeAdhkarCategory,
+          uiState = adhkarUiState,
+          initialItemId = activeAdhkarCategoryRoute.initialItemId,
+          onBack = onPopAdhkarCategoryBack,
+          onOpenSettings = { showAdhkarSettingsSheet = true },
+          onFontSizeChange = adhkarViewModel::setFontSizeSp,
+          onToggleCategoryFavorite = adhkarViewModel::toggleFavoriteCategory,
+          onToggleListViewMode = adhkarViewModel::setListViewMode,
+          onTapCounter = adhkarViewModel::tapItemCounter,
+          onResetItemCounter = adhkarViewModel::resetItemCounter,
+          onResetCategoryCounters = { adhkarViewModel.resetCategoryCounters(activeAdhkarCategory) },
+          onSetCustomTarget = adhkarViewModel::setCustomTargetCount,
+          onToggleItemFavorite = adhkarViewModel::toggleFavoriteItem,
+          onUpsertUserItem = { existingId, textAr, targetCount, noteAr ->
+            adhkarViewModel.upsertUserItem(
+              categoryId = activeAdhkarCategory.id,
+              existingItemId = existingId,
+              textAr = textAr,
+              targetCount = targetCount,
+              noteAr = noteAr,
+            )
+          },
+          onDeleteUserItem = { itemId ->
+            adhkarViewModel.deleteUserItem(activeAdhkarCategory.id, itemId)
+          },
+        )
+      } else {
+        BackHandler(onBack = onPopAdhkarCategoryBack)
+        LaunchedEffect(activeAdhkarCategoryRoute, adhkarUiState.catalog, adhkarUiState.isLoading) {
+          if (adhkarUiState.catalog != null && !adhkarUiState.isLoading) {
+            onPopAdhkarCategoryBack()
+          }
+        }
+        Surface(
+          color = MaterialTheme.colorScheme.background,
+          modifier = Modifier.fillMaxSize(),
+        ) {
+          Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator()
+          }
+        }
+      }
     }
 
     if (isIndexOpen) {
@@ -1171,6 +1583,133 @@ private fun ReaderScreenContent(
         activeOtherRiwayaName = uiState.activeOtherRiwayaName,
         mushafHasOwnReciters = uiState.mushafHasOwnReciters,
         onReturnToMushafReciter = { viewModel.returnToMushafReciter() },
+      )
+    }
+
+    AnimatedVisibility(
+      visible = isKhatmaOpen,
+      enter = qabasatPageEnterTransition(reduceAnimations),
+      exit = qabasatPageExitTransition(reduceAnimations),
+    ) {
+      KhatmaScreen(
+        uiState = khatmaUiState,
+        onBack = { isKhatmaOpen = false },
+        onStartDailyWirdReader = { plan, startPage ->
+          coroutineScope.launch {
+            val opened = viewModel.openFromWidget(
+              isPdf = plan.mushafIsPdf,
+              mushafId = plan.mushafId,
+              pageIndex = startPage,
+            )
+            if (opened) {
+              hasSelectedSurah = true
+              isHomeOpen = false
+              isYourDayOpen = false
+              openedChildFromYourDay = false
+              isQiblaOpen = false
+              isAdhkarOpen = false
+              adhkarNavState.resetToHome()
+              isIndexOpen = false
+              isKhatmaOpen = false
+            } else {
+              Toast.makeText(
+                context,
+                "تعذر فتح المصحف المحدد للختمة",
+                Toast.LENGTH_SHORT,
+              ).show()
+            }
+          }
+        },
+        onMarkWirdDone = khatmaViewModel::markTodayWirdCompleted,
+        onApplyCatchUpSpread = khatmaViewModel::applyCatchUpSpread,
+        onApplyCatchUpExtend = khatmaViewModel::applyCatchUpExtend,
+        onSavePlan = khatmaViewModel::createOrUpdateKhatma,
+        onDeletePlan = khatmaViewModel::deleteActivePlan,
+        onDismissCelebration = khatmaViewModel::dismissCompletionCelebration,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = isAdhkarRemindersOpen,
+      enter = qabasatPageEnterTransition(reduceAnimations),
+      exit = qabasatPageExitTransition(reduceAnimations),
+    ) {
+      AdhkarRemindersScreen(
+        uiState = adhkarRemindersUiState,
+        onBack = { isAdhkarRemindersOpen = false },
+        onAfterPrayerEnabledChange = adhkarRemindersViewModel::setAfterPrayerEnabled,
+        onToggleAfterPrayer = adhkarRemindersViewModel::togglePrayerForAfterPrayer,
+        onAfterPrayerDelayChange = adhkarRemindersViewModel::setAfterPrayerDelayMinutes,
+        onMorningEnabledChange = adhkarRemindersViewModel::setMorningEnabled,
+        onMorningDelayChange = adhkarRemindersViewModel::setMorningDelayMinutes,
+        onEveningEnabledChange = adhkarRemindersViewModel::setEveningEnabled,
+        onEveningDelayChange = adhkarRemindersViewModel::setEveningDelayMinutes,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = isBookmarksNotesOpen,
+      enter = qabasatPageEnterTransition(reduceAnimations),
+      exit = qabasatPageExitTransition(reduceAnimations),
+    ) {
+      BookmarksNotesScreen(
+        uiState = bookmarksNotesUiState,
+        onBack = { isBookmarksNotesOpen = false },
+        onSearchQueryChange = bookmarksNotesViewModel::setSearchQuery,
+        onSelectColorFilter = bookmarksNotesViewModel::setColorFilter,
+        onOpenBookmark = { entry ->
+          coroutineScope.launch {
+            val opened = viewModel.openFromWidget(
+              isPdf = entry.mushafIsPdf,
+              mushafId = entry.mushafId,
+              pageIndex = entry.pageNumber,
+            )
+            if (opened) {
+              hasSelectedSurah = true
+              isBookmarksNotesOpen = false
+              isHomeOpen = false
+              isYourDayOpen = false
+              openedChildFromYourDay = false
+              isQiblaOpen = false
+              isAdhkarOpen = false
+              adhkarNavState.resetToHome()
+              isIndexOpen = false
+              if (entry.hasVerse && !entry.mushafIsPdf && entry.verseKey != null) {
+                viewModel.jumpToVerse(entry.verseKey!!, entry.pageNumber)
+              }
+            } else {
+              Toast.makeText(
+                context,
+                "تعذر فتح المصحف المحدد",
+                Toast.LENGTH_SHORT,
+              ).show()
+            }
+          }
+        },
+        onUpdateBookmarkNote = bookmarksNotesViewModel::updateEntryNoteAndColor,
+        onDeleteBookmarkWithUndo = bookmarksNotesViewModel::deleteEntryWithUndo,
+        onUndoDelete = bookmarksNotesViewModel::undoLastDelete,
+        onClearPendingUndo = bookmarksNotesViewModel::clearPendingUndo,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = isTasbihOpen,
+      enter = qabasatPageEnterTransition(reduceAnimations),
+      exit = qabasatPageExitTransition(reduceAnimations),
+    ) {
+      TasbihScreen(
+        uiState = tasbihUiState,
+        onBack = { isTasbihOpen = false },
+        onTapIncrement = tasbihViewModel::tapIncrement,
+        onUndoLastTap = tasbihViewModel::undoLastTap,
+        onResetCounter = tasbihViewModel::resetCounter,
+        onSelectPreset = tasbihViewModel::selectPreset,
+        onSelectCustomPhrase = tasbihViewModel::selectCustomPhrase,
+        onSelectTarget = tasbihViewModel::setTarget,
+        onHapticEnabledChange = tasbihViewModel::setHapticEnabled,
+        onSoundEnabledChange = tasbihViewModel::setSoundEnabled,
+        onKeepScreenOnChange = tasbihViewModel::setKeepScreenOn,
       )
     }
 
@@ -1344,6 +1883,7 @@ private fun ReaderScreenContent(
         onDailyResetChange = adhkarViewModel::setDailyResetEnabled,
         onKeepScreenOnChange = adhkarViewModel::setKeepScreenOn,
         onShowEnglishAndTranslitChange = adhkarViewModel::setShowEnglishAndTransliteration,
+        onOpenAdhkarReminders = { isAdhkarRemindersOpen = true },
         onDismiss = { showAdhkarSettingsSheet = false },
       )
     }
@@ -1544,7 +2084,7 @@ private fun ReaderScreenContent(
       )
     }
 
-    if (selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isIndexOpen && !isHomeOpen && !isQiblaOpen && !isAdhkarOpen && !uiState.activeMushafIsPdf) {
+    if (selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !uiState.activeMushafIsPdf) {
       val allSelectedBookmarked = selectedVerseKeys.all { ayahBookmarkKeySet.contains(it) }
       AyahSelectionActionBar(
         selectionRect = activeSelectionRectLocal,
@@ -1594,7 +2134,34 @@ private fun ReaderScreenContent(
         },
         onBookmark = {
           coroutineScope.launch {
+            val firstKey = selectedVerseKeys.firstOrNull()
             val (added, _) = viewModel.toggleBookmarkForSelectedAyahs()
+            if (added && firstKey != null) {
+              val parts = firstKey.split(":")
+              val sId = parts.getOrNull(0)?.toIntOrNull() ?: 0
+              val aNum = parts.getOrNull(1)?.toIntOrNull() ?: 0
+              val sName = surahsById[sId]?.nameArabic.orEmpty()
+              val existing = bookmarksNotesViewModel.findExistingEntry(
+                mushafKey = activeMushafKeyResolved,
+                surahId = sId,
+                ayahNumber = aNum,
+                pageNumber = uiState.currentPage,
+              )
+              if (existing == null && sId > 0 && aNum > 0) {
+                bookmarksNotesViewModel.saveBookmarkNote(
+                  surahId = sId,
+                  surahNameAr = sName,
+                  ayahNumber = aNum,
+                  pageNumber = uiState.currentPage,
+                  mushafKey = activeMushafKeyResolved,
+                  mushafId = activeMushafIdResolved,
+                  mushafIsPdf = uiState.activeMushafIsPdf,
+                  mushafLabel = activeMushafLabelResolved,
+                  noteText = "",
+                  colorTag = BookmarkColorTag.GOLD,
+                )
+              }
+            }
             Toast.makeText(
               context,
               if (added) "تمت إضافة المرجعية" else "تمت إزالة المرجعية",
@@ -1602,12 +2169,72 @@ private fun ReaderScreenContent(
             ).show()
           }
         },
+        onAddNote = {
+          val firstKey = selectedVerseKeys.firstOrNull() ?: return@AyahSelectionActionBar
+          val parts = firstKey.split(":")
+          val sId = parts.getOrNull(0)?.toIntOrNull() ?: 0
+          val aNum = parts.getOrNull(1)?.toIntOrNull() ?: 0
+          val sName = surahsById[sId]?.nameArabic.orEmpty()
+          val existing = bookmarksNotesViewModel.findExistingEntry(
+            mushafKey = activeMushafKeyResolved,
+            surahId = sId,
+            ayahNumber = aNum,
+            pageNumber = uiState.currentPage,
+          )
+          pendingBookmarkNoteDraft = ReaderBookmarkNoteDraft(
+            surahId = sId,
+            surahNameAr = sName,
+            ayahNumber = aNum,
+            pageNumber = uiState.currentPage,
+            mushafKey = activeMushafKeyResolved,
+            mushafId = activeMushafIdResolved,
+            mushafIsPdf = uiState.activeMushafIsPdf,
+            mushafLabel = activeMushafLabelResolved,
+            existingNote = existing?.noteText.orEmpty(),
+            existingColor = existing?.colorTag ?: BookmarkColorTag.GOLD,
+          )
+        },
         onClose = { viewModel.clearVerseSelection() },
       )
     }
 
+    pendingBookmarkNoteDraft?.let { draft ->
+      val dialogTitle = when {
+        draft.surahNameAr.isNotBlank() && draft.ayahNumber > 0 ->
+          "سورة ${draft.surahNameAr} • آية ${com.example.data.prayer.PrayerFormatters.toArabicIndicDigits(draft.ayahNumber)}"
+        draft.surahNameAr.isNotBlank() ->
+          "سورة ${draft.surahNameAr} • ص ${com.example.data.prayer.PrayerFormatters.toArabicIndicDigits(draft.pageNumber)}"
+        else ->
+          "صفحة ${com.example.data.prayer.PrayerFormatters.toArabicIndicDigits(draft.pageNumber)}"
+      }
+      BookmarkNoteEditorDialog(
+        title = dialogTitle,
+        subtitle = draft.mushafLabel,
+        initialNoteText = draft.existingNote,
+        initialColorTag = draft.existingColor,
+        confirmButtonLabel = "حفظ العلامة",
+        onDismiss = { pendingBookmarkNoteDraft = null },
+        onSave = { noteText, colorTag ->
+          bookmarksNotesViewModel.saveBookmarkNote(
+            surahId = draft.surahId,
+            surahNameAr = draft.surahNameAr,
+            ayahNumber = draft.ayahNumber,
+            pageNumber = draft.pageNumber,
+            mushafKey = draft.mushafKey,
+            mushafId = draft.mushafId,
+            mushafIsPdf = draft.mushafIsPdf,
+            mushafLabel = draft.mushafLabel,
+            noteText = noteText,
+            colorTag = colorTag,
+          )
+          pendingBookmarkNoteDraft = null
+          Toast.makeText(context, "تم حفظ العلامة والملاحظة", Toast.LENGTH_SHORT).show()
+        },
+      )
+    }
+
     AnimatedVisibility(
-      visible = activeQuarterBannerText != null && !isHomeOpen && !isIndexOpen,
+      visible = activeQuarterBannerText != null && !isHomeOpen && !isYourDayOpen && !isIndexOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen,
       enter = fadeIn() + slideInVertically { it / 2 },
       exit = fadeOut() + slideOutVertically { it / 2 },
       modifier = Modifier
@@ -1681,6 +2308,7 @@ private fun AyahSelectionActionBar(
   onCopy: () -> Unit,
   onShare: () -> Unit,
   onBookmark: () -> Unit,
+  onAddNote: () -> Unit,
   onClose: () -> Unit,
 ) {
   val density = LocalDensity.current
@@ -1788,6 +2416,13 @@ private fun AyahSelectionActionBar(
           modifier = Modifier.size(19.dp),
         )
       }
+      SelectionPillAction(
+        icon = Icons.Filled.EditNote,
+        label = "ملاحظة",
+        contentDescription = "إضافة ملاحظة أو لون",
+        onClick = onAddNote,
+        testTag = "selection_action_note",
+      )
       IconButton(
         onClick = onClose,
         modifier = Modifier
@@ -2812,6 +3447,7 @@ private fun QabasatTopBar(
   onSelectPageViewMode: (PageViewMode) -> Unit,
   onOpenIndex: () -> Unit,
   onOpenMushafsManager: () -> Unit,
+  onAddPageBookmarkNote: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenTajweedLegend: () -> Unit,
   onToggleTheme: () -> Unit,
@@ -2891,10 +3527,24 @@ private fun QabasatTopBar(
 
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(
+            onClick = onAddPageBookmarkNote,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .size(34.dp)
+              .testTag("top_bar_bookmark_note_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.EditNote,
+              contentDescription = "حفظ علامة وملاحظة للصفحة",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          IconButton(
             onClick = onOpenTajweedLegend,
             modifier = Modifier
               .minimumInteractiveComponentSize()
-              .size(36.dp)
+              .size(34.dp)
               .testTag("tajweed_legend_button"),
           ) {
             Icon(

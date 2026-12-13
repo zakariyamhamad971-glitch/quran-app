@@ -14,11 +14,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.TextFields
@@ -73,6 +75,7 @@ fun AdhkarSettingsSheet(
   onDailyResetChange: (Boolean) -> Unit,
   onKeepScreenOnChange: (Boolean) -> Unit,
   onShowEnglishAndTranslitChange: (Boolean) -> Unit,
+  onOpenAdhkarReminders: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -204,6 +207,57 @@ fun AdhkarSettingsSheet(
           onCheckedChange = onKeepScreenOnChange,
           testTag = "adhkar_setting_keep_screen_on",
         )
+
+        if (onOpenAdhkarReminders != null) {
+          Surface(
+            onClick = {
+              onDismiss()
+              onOpenAdhkarReminders()
+            },
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .minimumInteractiveComponentSize()
+              .testTag("adhkar_setting_open_reminders"),
+          ) {
+            Row(
+              modifier = Modifier.padding(14.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.NotificationsActive,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "تنبيهات الأذكار التلقائية",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  Text(
+                    text = "تذكير الصباح والمساء وأذكار ما بعد الصلاة",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+        }
 
         if (catalog != null && (catalog.source.isNotBlank() || catalog.sourceUrl.isNotBlank() || catalog.license.isNotBlank() || catalog.extraSources.isNotEmpty())) {
           HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))

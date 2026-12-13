@@ -2887,6 +2887,12 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     )
   }
 
+  suspend fun getCachedPageVerseEndpoints(pageNumber: Int): Pair<String?, String?> =
+    quranRepository.getCachedPageVerseEndpoints(pageNumber)
+
+  suspend fun getLocalCachedVerseSnippet(verseKey: String, hintPageNumber: Int?): String? =
+    quranRepository.getLocalCachedExactVerseText(verseKey, hintPageNumber)
+
   fun dismissVerseInsights() {
     _verseInsightsState.value = VerseInsightsUiState.Hidden
   }

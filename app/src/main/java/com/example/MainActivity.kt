@@ -30,9 +30,18 @@ data class WidgetNavRequest(
   val isPdf: Boolean = false,
   val mushafId: String? = null,
   val pageIndex: Int = 1,
+  val appDestination: String? = null,
+  val adhkarCategoryId: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
+  companion object {
+    const val EXTRA_APP_DESTINATION = "extra_app_destination"
+    const val EXTRA_ADHKAR_CATEGORY_ID = "extra_adhkar_category_id"
+    const val DEST_KHATMA = "dest_khatma"
+    const val DEST_ADHKAR_CATEGORY = "dest_adhkar_category"
+  }
+
   private val widgetNavRequestState = mutableStateOf<WidgetNavRequest?>(null)
   private var nextWidgetEventId = 1L
 
@@ -105,6 +114,15 @@ class MainActivity : ComponentActivity() {
 
   private fun parseWidgetIntent(intent: Intent?): WidgetNavRequest? {
     if (intent == null) return null
+    val appDest = intent.getStringExtra(EXTRA_APP_DESTINATION)
+    if (!appDest.isNullOrBlank()) {
+      return WidgetNavRequest(
+        eventId = nextWidgetEventId++,
+        openReader = false,
+        appDestination = appDest,
+        adhkarCategoryId = intent.getStringExtra(EXTRA_ADHKAR_CATEGORY_ID),
+      )
+    }
     val action = intent.action
     val destExtra = intent.getStringExtra(PrayerWidgetUpdater.EXTRA_WIDGET_DESTINATION)
     return when {

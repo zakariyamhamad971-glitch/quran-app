@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -67,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,6 +103,7 @@ private enum class AdhkarHubSubPage {
 @Composable
 fun AdhkarHomeScreen(
   uiState: AdhkarUiState,
+  navState: AdhkarNavState = rememberAdhkarNavState(),
   todayPrayerRecord: DailyPrayerTimesRecord? = null,
   applyBottomNavInsets: Boolean,
   onSearchQueryChanged: (String) -> Unit,
@@ -112,8 +116,6 @@ fun AdhkarHomeScreen(
   onDeleteUserCategory: (AdhkarCategory) -> Unit,
   onOpenSettings: () -> Unit,
 ) {
-  var subPage by rememberSaveable { mutableStateOf(AdhkarHubSubPage.GROUPS) }
-  var selectedGroupId by rememberSaveable { mutableStateOf<String?>(null) }
   var manualPeriodOverride by rememberSaveable { mutableStateOf<AdhkarPeriod?>(null) }
 
   var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -128,8 +130,18 @@ fun AdhkarHomeScreen(
   var renamingUserCategory by remember { mutableStateOf<AdhkarCategory?>(null) }
   var deletingUserCategory by remember { mutableStateOf<AdhkarCategory?>(null) }
 
+  val activeHubRoute = navState.activeHubRoute
+  val subPage = when (activeHubRoute) {
+    AdhkarRoute.Home -> AdhkarHubSubPage.GROUPS
+    is AdhkarRoute.GroupCategories -> AdhkarHubSubPage.GROUP_CATEGORIES
+    AdhkarRoute.Favorites -> AdhkarHubSubPage.FAVORITES
+    AdhkarRoute.UserAdhkar -> AdhkarHubSubPage.USER_ADHKAR
+    is AdhkarRoute.Category -> AdhkarHubSubPage.GROUPS
+  }
+  val selectedGroupId = (activeHubRoute as? AdhkarRoute.GroupCategories)?.groupId
+
   BackHandler(enabled = subPage != AdhkarHubSubPage.GROUPS) {
-    subPage = AdhkarHubSubPage.GROUPS
+    navState.pop()
   }
 
   val catalog = uiState.catalog
@@ -164,17 +176,23 @@ fun AdhkarHomeScreen(
             group = selectedGroup,
             isRefreshing = uiState.isRefreshing,
             favoritesCount = uiState.favoriteCategories.size + uiState.favoriteItems.size,
-            onBackToGroups = { subPage = AdhkarHubSubPage.GROUPS },
-            onOpenFavorites = { subPage = AdhkarHubSubPage.FAVORITES },
-            onOpenUserAdhkar = { subPage = AdhkarHubSubPage.USER_ADHKAR },
+            onBackToGroups = { navState.pop() },
+            onOpenFavorites = { navState.openFavorites() },
+            onOpenUserAdhkar = { navState.openUserAdhkar() },
             onOpenSettings = onOpenSettings,
           )
           HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-          when (subPage) {
-            AdhkarHubSubPage.GROUPS -> {
+          when (activeHubRoute) {
+            AdhkarRoute.Home, is AdhkarRoute.Category -> {
+              val homeListState = rememberRestoredLazyListState(
+                scrollKey = AdhkarNavState.SCROLL_KEY_HOME,
+                navState = navState,
+                hasContent = catalog != null && uiState.searchQuery.isBlank(),
+              )
               AdhkarGroupsHubContent(
                 uiState = uiState,
+                listState = homeListState,
                 autoPeriod = autoPeriod,
                 manualPeriodOverride = manualPeriodOverride,
                 hasPrayerTimes = todayPrayerRecord != null,
@@ -183,30 +201,39 @@ fun AdhkarHomeScreen(
                 },
                 onSearchQueryChanged = onSearchQueryChanged,
                 onRetryLoad = onRetryLoad,
-                onOpenGroup = { group ->
-                  selectedGroupId = group.id
-                  subPage = AdhkarHubSubPage.GROUP_CATEGORIES
-                },
+                onOpenGroup = { group -> navState.openGroup(group.id) },
                 onOpenCategory = onOpenCategory,
-                onOpenFavorites = { subPage = AdhkarHubSubPage.FAVORITES },
-                onOpenUserAdhkar = { subPage = AdhkarHubSubPage.USER_ADHKAR },
+                onOpenFavorites = { navState.openFavorites() },
+                onOpenUserAdhkar = { navState.openUserAdhkar() },
               )
             }
 
-            AdhkarHubSubPage.GROUP_CATEGORIES -> {
-              val cats = selectedGroup?.let { uiState.categoriesForGroup(it.id) }.orEmpty()
+            is AdhkarRoute.GroupCategories -> {
+              val cats = uiState.categoriesForGroup(activeHubRoute.groupId)
+              val groupListState = rememberRestoredLazyListState(
+                scrollKey = AdhkarNavState.groupScrollKey(activeHubRoute.groupId),
+                navState = navState,
+                hasContent = catalog != null && cats.isNotEmpty(),
+              )
               AdhkarCategoriesListContent(
                 categories = cats,
                 uiState = uiState,
+                listState = groupListState,
                 onOpenCategory = { cat -> onOpenCategory(cat.id, null) },
                 onToggleFavorite = onToggleFavoriteCategory,
               )
             }
 
-            AdhkarHubSubPage.FAVORITES -> {
+            AdhkarRoute.Favorites -> {
+              val favListState = rememberRestoredLazyListState(
+                scrollKey = AdhkarNavState.SCROLL_KEY_FAVORITES,
+                navState = navState,
+                hasContent = uiState.favoriteCategories.isNotEmpty() || uiState.favoriteItems.isNotEmpty(),
+              )
               AdhkarFavoritesContent(
                 favoriteCategories = uiState.favoriteCategories,
                 favoriteItems = uiState.favoriteItems,
+                listState = favListState,
                 onOpenCategory = { cat -> onOpenCategory(cat.id, null) },
                 onOpenItem = { entry -> onOpenCategory(entry.category.id, entry.item.id) },
                 onToggleFavoriteCategory = onToggleFavoriteCategory,
@@ -214,10 +241,16 @@ fun AdhkarHomeScreen(
               )
             }
 
-            AdhkarHubSubPage.USER_ADHKAR -> {
+            AdhkarRoute.UserAdhkar -> {
+              val userListState = rememberRestoredLazyListState(
+                scrollKey = AdhkarNavState.SCROLL_KEY_USER_ADHKAR,
+                navState = navState,
+                hasContent = uiState.userCategories.isNotEmpty(),
+              )
               UserAdhkarContent(
                 userCategories = uiState.userCategories,
                 uiState = uiState,
+                listState = userListState,
                 onCreateCategory = { showCreateUserCatDialog = true },
                 onRenameCategory = { cat -> renamingUserCategory = cat },
                 onDeleteCategory = { cat -> deletingUserCategory = cat },
@@ -385,8 +418,45 @@ private fun AdhkarHubTopBar(
 }
 
 @Composable
+private fun rememberRestoredLazyListState(
+  scrollKey: String,
+  navState: AdhkarNavState,
+  hasContent: Boolean,
+): LazyListState {
+  val saved = remember(scrollKey, hasContent) {
+    navState.scrollPositionFor(scrollKey)
+  }
+  val listState = remember(scrollKey, hasContent) {
+    LazyListState(
+      firstVisibleItemIndex = if (hasContent) saved.index else 0,
+      firstVisibleItemScrollOffset = if (hasContent) saved.offset else 0,
+    )
+  }
+  LaunchedEffect(listState, scrollKey, hasContent) {
+    if (!hasContent) return@LaunchedEffect
+    snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+      .collect { (idx, off) ->
+        navState.updateScrollPosition(scrollKey, idx, off)
+      }
+  }
+  DisposableEffect(listState, scrollKey, hasContent) {
+    onDispose {
+      if (hasContent) {
+        navState.updateScrollPosition(
+          scrollKey,
+          listState.firstVisibleItemIndex,
+          listState.firstVisibleItemScrollOffset,
+        )
+      }
+    }
+  }
+  return listState
+}
+
+@Composable
 private fun AdhkarGroupsHubContent(
   uiState: AdhkarUiState,
+  listState: LazyListState,
   autoPeriod: AdhkarPeriod,
   manualPeriodOverride: AdhkarPeriod?,
   hasPrayerTimes: Boolean,
@@ -406,7 +476,10 @@ private fun AdhkarGroupsHubContent(
   }
 
   LazyColumn(
-    modifier = Modifier.fillMaxSize(),
+    state = listState,
+    modifier = Modifier
+      .fillMaxSize()
+      .testTag("adhkar_groups_list"),
     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
@@ -1150,10 +1223,12 @@ private fun QuickShortcutTile(
 private fun AdhkarCategoriesListContent(
   categories: List<AdhkarCategory>,
   uiState: AdhkarUiState,
+  listState: LazyListState,
   onOpenCategory: (AdhkarCategory) -> Unit,
   onToggleFavorite: (String) -> Unit,
 ) {
   LazyColumn(
+    state = listState,
     modifier = Modifier
       .fillMaxSize()
       .testTag("adhkar_categories_list"),
@@ -1260,6 +1335,7 @@ private fun AdhkarCategoriesListContent(
 private fun AdhkarFavoritesContent(
   favoriteCategories: List<AdhkarCategory>,
   favoriteItems: List<FavoriteDhikrEntry>,
+  listState: LazyListState,
   onOpenCategory: (AdhkarCategory) -> Unit,
   onOpenItem: (FavoriteDhikrEntry) -> Unit,
   onToggleFavoriteCategory: (String) -> Unit,
@@ -1282,6 +1358,7 @@ private fun AdhkarFavoritesContent(
   }
 
   LazyColumn(
+    state = listState,
     modifier = Modifier
       .fillMaxSize()
       .testTag("adhkar_favorites_list"),
@@ -1406,12 +1483,14 @@ private fun AdhkarFavoritesContent(
 private fun UserAdhkarContent(
   userCategories: List<AdhkarCategory>,
   uiState: AdhkarUiState,
+  listState: LazyListState,
   onCreateCategory: () -> Unit,
   onRenameCategory: (AdhkarCategory) -> Unit,
   onDeleteCategory: (AdhkarCategory) -> Unit,
   onOpenCategory: (AdhkarCategory) -> Unit,
 ) {
   LazyColumn(
+    state = listState,
     modifier = Modifier
       .fillMaxSize()
       .testTag("user_adhkar_list"),

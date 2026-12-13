@@ -201,6 +201,22 @@ object AdhanAlarmScheduler {
       )
 
       ensureDailyWorkerScheduled(appCtx)
+      kotlinx.coroutines.runBlocking {
+        val khatmaState = com.example.data.khatma.KhatmaPreferences(appCtx).readOnce()
+        com.example.data.khatma.KhatmaReminderScheduler.sync(
+          context = appCtx,
+          persistedPrayer = persisted,
+          khatmaState = khatmaState,
+          repository = repository,
+        )
+        val adhkarRemindersState = com.example.data.adhkar.AdhkarReminderPreferences(appCtx).readOnce()
+        com.example.data.adhkar.AdhkarReminderScheduler.sync(
+          context = appCtx,
+          persistedPrayer = persisted,
+          remindersState = adhkarRemindersState,
+          repository = repository,
+        )
+      }
       com.example.widget.PrayerWidgetUpdater.requestRefresh(appCtx)
     }
   }

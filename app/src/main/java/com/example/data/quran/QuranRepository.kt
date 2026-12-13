@@ -366,6 +366,16 @@ class QuranRepository(
     null
   }
 
+  suspend fun getCachedPageVerseEndpoints(pageNumber: Int): Pair<String?, String?> = withContext(Dispatchers.IO) {
+    if (pageNumber !in 1..604) return@withContext null to null
+    val bytes = diskCache.readVerifiedBytes("api/page_$pageNumber.json") ?: return@withContext null to null
+    val parsed = runCatching { pageAdapter.fromJson(bytes.decodeToString()) }.getOrNull()
+      ?: return@withContext null to null
+    val firstKey = parsed.verses.firstOrNull()?.verse_key
+    val lastKey = parsed.verses.lastOrNull()?.verse_key
+    firstKey to lastKey
+  }
+
   suspend fun getPage(
     pageNumber: Int,
     edition: MushafEdition = MushafEdition.MADINAH_1421,
@@ -582,6 +592,13 @@ class QuranRepository(
     loadExactVerseDto(verseKey = verseKey, hintPageNumber = hintPageNumber)?.let(::extractExactUthmaniText)
   }
 
+  suspend fun getLocalCachedExactVerseText(verseKey: String, hintPageNumber: Int? = null): String? =
+    withContext(Dispatchers.IO) {
+      loadExactVerseDtoFromDiskOnly(verseKey = verseKey, hintPageNumber = hintPageNumber)
+        ?.let(::extractExactUthmaniText)
+        ?.takeIf { it.isNotBlank() }
+    }
+
   suspend fun getExactVersesForShare(
     orderedVerseKeys: List<String>,
     pageHints: Map<String, Int> = emptyMap(),
@@ -608,7 +625,7 @@ class QuranRepository(
     }
   }
 
-  private suspend fun loadExactVerseDto(verseKey: String, hintPageNumber: Int? = null): VerseDto? {
+  private suspend fun loadExactVerseDtoFromDiskOnly(verseKey: String, hintPageNumber: Int? = null): VerseDto? {
     val parts = verseKey.split(":")
     val surahId = parts.getOrNull(0)?.toIntOrNull()
     val safeKey = verseKey.replace(":", "_")
@@ -628,12 +645,20 @@ class QuranRepository(
       if (parsed != null && !extractExactUthmaniText(parsed).isBlank()) return parsed
     }
 
-    // 3. Scan cached page JSONs for that surah's page span
+    // 3. Scan cached page JSONs for that surah's page span (disk only, avoid network getSurahs)
     if (surahId != null) {
-      val surahMeta = cachedSurahs?.firstOrNull { it.id == surahId }
-        ?: getSurahs().getOrNull()?.firstOrNull { it.id == surahId }
-      if (surahMeta != null) {
-        for (p in surahMeta.startPage..surahMeta.endPage) {
+      val pageSpan: IntRange? = cachedSurahs?.firstOrNull { it.id == surahId }?.let { it.startPage..it.endPage }
+        ?: diskCache.readVerifiedBytes("api/chapters_ar.json")?.let { bytes ->
+          runCatching { chaptersAdapter.fromJson(bytes.decodeToString()) }.getOrNull()
+            ?.chapters?.firstOrNull { it.id == surahId }
+            ?.let { dto ->
+              val start = dto.pages.firstOrNull() ?: 1
+              val end = dto.pages.lastOrNull() ?: start
+              start..end
+            }
+        }
+      if (pageSpan != null) {
+        for (p in pageSpan) {
           val pageBytes = diskCache.readVerifiedBytes("api/page_$p.json") ?: continue
           val found = runCatching { pageAdapter.fromJson(pageBytes.decodeToString()) }.getOrNull()
             ?.verses?.firstOrNull { it.verse_key == verseKey }
@@ -641,7 +666,13 @@ class QuranRepository(
         }
       }
     }
+    return null
+  }
 
+  private suspend fun loadExactVerseDto(verseKey: String, hintPageNumber: Int? = null): VerseDto? {
+    loadExactVerseDtoFromDiskOnly(verseKey = verseKey, hintPageNumber = hintPageNumber)?.let { return it }
+
+    val safeKey = verseKey.replace(":", "_")
     // 4. Fetch individual verse from official Quran.com API and cache it
     val resp = runCatching { QuranApiClient.quranComApi.getVerseByKeyRaw(verseKey) }.getOrNull()
     if (resp?.isSuccessful == true) {
