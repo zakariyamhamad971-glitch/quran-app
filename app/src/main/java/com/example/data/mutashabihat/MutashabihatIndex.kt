@@ -2,88 +2,150 @@ package com.example.data.mutashabihat
 
 import com.example.data.quran.SurahMeta
 import com.example.data.quran.VerseDto
-import org.json.JSONObject
+import java.util.Arrays
 
-class MutashabihatIndex internal constructor(
-  private val phraseVerses: Map<String, List<String>>,
-  private val phrases: Map<String, Map<String, List<WordRange>>>,
-  private val versesByKey: Map<String, VerseDto>,
+class MutashabihatIndex private constructor(
+  private val verseKeys: Array<String>,
+  private val surahIds: IntArray,
+  private val ayahNums: IntArray,
+  private val pageNums: IntArray,
+  private val texts: Array<String>,
+  private val ayahWordIds: Array<IntArray>,
+  private val tokenStarts: Array<IntArray>,
+  private val tokenEnds: Array<IntArray>,
+  private val currentTokensByAyah: Array<List<AyahWordToken>>,
+  private val verseKeyToIdx: Map<String, Int>,
   private val surahsById: Map<Int, SurahMeta>,
+  private val orderedSurahIds: List<Int>,
+  private val wordToAyahs: Map<Int, IntArray>,
+  private val bigramToAyahs: Map<Long, IntArray>,
+  val vocabularySize: Int,
 ) {
-  private val orderedSurahIds: List<Int> = surahsById.keys.sorted()
-
-  val totalPhrasesCount: Int
-    get() = phrases.size
-
   val totalIndexedVersesCount: Int
-    get() = phraseVerses.size
+    get() = verseKeys.size
+
+  val totalBigramsCount: Int
+    get() = bigramToAyahs.size
+
+  fun hasVerseLoaded(verseKey: String): Boolean = verseKeyToIdx.containsKey(verseKey)
+
+  fun countDefaultMatches(
+    surahId: Int,
+    ayahNumber: Int,
+    minWords: Int = MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS,
+  ): Int {
+    val curIdx = verseKeyToIdx["$surahId:$ayahNumber"] ?: return 0
+    val curWords = ayahWordIds[curIdx]
+    val clampedMin = minWords.coerceIn(2, 10)
+    if (curWords.size < clampedMin) return 0
+
+    if (clampedMin == 2 && curWords.size == 2) {
+      val posting = bigramToAyahs[packBigram(curWords[0], curWords[1])] ?: return 0
+      return if (Arrays.binarySearch(posting, curIdx) >= 0) {
+        (posting.size - 1).coerceAtLeast(0)
+      } else {
+        posting.size
+      }
+    }
+
+    val candidates = collectBigramCandidateIndices(curIdx, curWords)
+    if (candidates.isEmpty()) return 0
+    if (clampedMin == 2) return candidates.size
+
+    var count = 0
+    for (otherIdx in candidates) {
+      val runs = MutashabihatTextHighlighter.findMaximalSharedTokenRuns(
+        sourceWordIds = curWords,
+        targetWordIds = ayahWordIds[otherIdx],
+        minRunLength = clampedMin,
+      )
+      if (runs.isNotEmpty()) count++
+    }
+    return count
+  }
 
   fun query(
     surahId: Int,
     ayahNumber: Int,
+    minConsecutiveWords: Int = MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS,
+    selectedWordRange: IntRange? = null,
   ): MutashabihatResult {
     val currentKey = "$surahId:$ayahNumber"
-    val currentDto = versesByKey[currentKey]
-    val currentText = currentDto?.let(::extractExactUthmaniText).orEmpty()
-    val currentSurahName = surahsById[surahId]?.nameArabic?.takeIf { it.isNotBlank() }
-      ?: "سورة $surahId"
-    val currentPage = currentDto?.page_number?.takeIf { it in 1..604 }
-      ?: surahsById[surahId]?.startPage?.takeIf { it in 1..604 }
-      ?: 1
+    val curIdx = verseKeyToIdx[currentKey]
+    val currentSurahName = surahName(surahId)
 
-    val phraseIds = phraseVerses[currentKey].orEmpty()
-    val mergedByOtherKey = LinkedHashMap<String, MutableList<SharedPhraseOccurrence>>()
-
-    for (pid in phraseIds) {
-      val ayahMap = phrases[pid] ?: continue
-      val currentRanges = ayahMap[currentKey].orEmpty()
-      for ((otherKey, otherRanges) in ayahMap) {
-        if (otherKey == currentKey) continue
-        val bucket = mergedByOtherKey.getOrPut(otherKey) { ArrayList(2) }
-        bucket += SharedPhraseOccurrence(
-          phraseId = pid,
-          rangesInCurrentAyah = currentRanges,
-          rangesInSimilarAyah = otherRanges,
-        )
-      }
-    }
-
-    val similarList = ArrayList<SimilarAyahEntry>(mergedByOtherKey.size)
-    for ((otherKey, sharedList) in mergedByOtherKey) {
-      val coord = parseVerseKey(otherKey) ?: continue
-      val otherDto = versesByKey[otherKey]
-      val otherText = otherDto?.let(::extractExactUthmaniText).orEmpty()
-      val otherSurahName = surahsById[coord.surahId]?.nameArabic?.takeIf { it.isNotBlank() }
-        ?: "سورة ${coord.surahId}"
-      val otherPage = otherDto?.page_number?.takeIf { it in 1..604 }
-        ?: surahsById[coord.surahId]?.startPage?.takeIf { it in 1..604 }
-        ?: 1
-      val allWordRanges = ArrayList<WordRange>(sharedList.size * 2)
-      for (shared in sharedList) {
-        allWordRanges.addAll(shared.rangesInSimilarAyah)
-      }
-      val charRanges = if (otherText.isNotEmpty() && allWordRanges.isNotEmpty()) {
-        MutashabihatTextHighlighter.resolveHighlightCharRanges(
-          ayahText = otherText,
-          wordRanges = allWordRanges,
-          apiWords = otherDto?.words.orEmpty(),
-        )
-      } else {
-        emptyList()
-      }
-      similarList += SimilarAyahEntry(
-        verseKey = otherKey,
-        surahId = coord.surahId,
-        ayahNumber = coord.ayahNumber,
-        surahName = otherSurahName,
-        pageNumber = otherPage,
-        ayahText = otherText,
-        highlightCharRanges = charRanges,
-        sharedPhrases = sharedList,
+    if (curIdx == null) {
+      return MutashabihatResult(
+        currentVerseKey = currentKey,
+        surahId = surahId,
+        ayahNumber = ayahNumber,
+        surahName = currentSurahName,
+        currentPageNumber = surahsById[surahId]?.startPage?.takeIf { it in 1..604 } ?: 1,
+        currentAyahText = "",
+        currentWordTokens = emptyList(),
+        selectedWordRange = null,
+        selectedPhraseDisplay = "",
+        minConsecutiveWords = minConsecutiveWords.coerceIn(2, 5),
+        similarAyahs = emptyList(),
+        previousAyah = computePreviousAyah(surahId, ayahNumber),
+        nextAyah = computeNextAyah(surahId, ayahNumber),
       )
     }
 
-    similarList.sortWith(compareBy<SimilarAyahEntry> { it.surahId }.thenBy { it.ayahNumber })
+    val currentText = texts[curIdx]
+    val curWords = ayahWordIds[curIdx]
+    val curTokens = currentTokensByAyah[curIdx]
+    val currentPage = pageNums[curIdx]
+    val clampedMin = minConsecutiveWords.coerceIn(2, 5)
+
+    if (selectedWordRange != null && curTokens.isNotEmpty()) {
+      val maxTok = curTokens.lastIndex
+      val fromTok = selectedWordRange.first.coerceIn(0, maxTok)
+      val toTok = selectedWordRange.last.coerceIn(fromTok, maxTok)
+      val validRange = fromTok..toTok
+      val phraseWordIds = curWords.copyOfRange(fromTok, toTok + 1)
+      val charStart = tokenStarts[curIdx][fromTok]
+      val charEnd = tokenEnds[curIdx][toTok]
+      val selectedDisplay = if (charStart in currentText.indices && charEnd in charStart until currentText.length) {
+        currentText.substring(charStart, charEnd + 1)
+      } else {
+        ""
+      }
+
+      val matches = findExactPhraseMatches(phraseWordIds)
+      return MutashabihatResult(
+        currentVerseKey = currentKey,
+        surahId = surahId,
+        ayahNumber = ayahNumber,
+        surahName = currentSurahName,
+        currentPageNumber = currentPage,
+        currentAyahText = currentText,
+        currentWordTokens = curTokens,
+        selectedWordRange = validRange,
+        selectedPhraseDisplay = selectedDisplay,
+        minConsecutiveWords = clampedMin,
+        similarAyahs = matches,
+        previousAyah = computePreviousAyah(surahId, ayahNumber),
+        nextAyah = computeNextAyah(surahId, ayahNumber),
+      )
+    }
+
+    val candidates = collectBigramCandidateIndices(curIdx, curWords)
+    val similarList = ArrayList<SimilarAyahEntry>(candidates.size.coerceAtMost(256))
+    for (otherIdx in candidates) {
+      val runs = MutashabihatTextHighlighter.findMaximalSharedTokenRuns(
+        sourceWordIds = curWords,
+        targetWordIds = ayahWordIds[otherIdx],
+        minRunLength = clampedMin,
+      )
+      if (runs.isEmpty()) continue
+      val charRanges = MutashabihatTextHighlighter.tokenRunsToMergedCharRanges(
+        tokenRuns = runs,
+        tokenStarts = tokenStarts[otherIdx],
+        tokenEnds = tokenEnds[otherIdx],
+      )
+      similarList += buildEntry(otherIdx, charRanges)
+    }
 
     return MutashabihatResult(
       currentVerseKey = currentKey,
@@ -92,11 +154,104 @@ class MutashabihatIndex internal constructor(
       surahName = currentSurahName,
       currentPageNumber = currentPage,
       currentAyahText = currentText,
+      currentWordTokens = curTokens,
+      selectedWordRange = null,
+      selectedPhraseDisplay = "",
+      minConsecutiveWords = clampedMin,
       similarAyahs = similarList,
       previousAyah = computePreviousAyah(surahId, ayahNumber),
       nextAyah = computeNextAyah(surahId, ayahNumber),
     )
   }
+
+  private fun collectBigramCandidateIndices(curIdx: Int, curWords: IntArray): IntArray {
+    if (curWords.size < 2) return IntArray(0)
+    if (curWords.size == 2) {
+      val posting = bigramToAyahs[packBigram(curWords[0], curWords[1])] ?: return IntArray(0)
+      val selfPos = Arrays.binarySearch(posting, curIdx)
+      if (selfPos < 0) return posting
+      if (posting.size <= 1) return IntArray(0)
+      val filtered = IntArray(posting.size - 1)
+      if (selfPos > 0) System.arraycopy(posting, 0, filtered, 0, selfPos)
+      if (selfPos < posting.size - 1) {
+        System.arraycopy(posting, selfPos + 1, filtered, selfPos, posting.size - selfPos - 1)
+      }
+      return filtered
+    }
+
+    val seen = HashSet<Int>(32)
+    for (i in 0 until curWords.size - 1) {
+      val posting = bigramToAyahs[packBigram(curWords[i], curWords[i + 1])] ?: continue
+      for (idx in posting) {
+        if (idx != curIdx) {
+          seen.add(idx)
+        }
+      }
+    }
+    if (seen.isEmpty()) return IntArray(0)
+    val sorted = IntArray(seen.size)
+    var k = 0
+    for (idx in seen) {
+      sorted[k++] = idx
+    }
+    sorted.sort()
+    return sorted
+  }
+
+  private fun findExactPhraseMatches(phraseWordIds: IntArray): List<SimilarAyahEntry> {
+    if (phraseWordIds.isEmpty()) return emptyList()
+
+    val candidatePosting: IntArray? = if (phraseWordIds.size == 1) {
+      wordToAyahs[phraseWordIds[0]]
+    } else {
+      var bestBigramPosting: IntArray? = null
+      for (i in 0 until phraseWordIds.size - 1) {
+        val posting = bigramToAyahs[packBigram(phraseWordIds[i], phraseWordIds[i + 1])]
+        if (posting == null || posting.isEmpty()) {
+          return emptyList()
+        }
+        if (bestBigramPosting == null || posting.size < bestBigramPosting.size) {
+          bestBigramPosting = posting
+        }
+      }
+      bestBigramPosting
+    }
+
+    if (candidatePosting == null || candidatePosting.isEmpty()) return emptyList()
+
+    val results = ArrayList<SimilarAyahEntry>(candidatePosting.size)
+    for (ayahIdx in candidatePosting) {
+      val targetWords = ayahWordIds[ayahIdx]
+      val tokenRuns = MutashabihatTextHighlighter.findExactPhraseTokenRanges(
+        phraseWordIds = phraseWordIds,
+        targetWordIds = targetWords,
+      )
+      if (tokenRuns.isEmpty()) continue
+      val charRanges = MutashabihatTextHighlighter.tokenRunsToMergedCharRanges(
+        tokenRuns = tokenRuns,
+        tokenStarts = tokenStarts[ayahIdx],
+        tokenEnds = tokenEnds[ayahIdx],
+      )
+      results += buildEntry(ayahIdx, charRanges)
+    }
+    return results
+  }
+
+  private fun buildEntry(ayahIdx: Int, highlightCharRanges: List<IntRange>): SimilarAyahEntry {
+    val sId = surahIds[ayahIdx]
+    return SimilarAyahEntry(
+      verseKey = verseKeys[ayahIdx],
+      surahId = sId,
+      ayahNumber = ayahNums[ayahIdx],
+      surahName = surahName(sId),
+      pageNumber = pageNums[ayahIdx],
+      ayahText = texts[ayahIdx],
+      highlightCharRanges = highlightCharRanges,
+    )
+  }
+
+  private fun surahName(surahId: Int): String =
+    surahsById[surahId]?.nameArabic?.takeIf { it.isNotBlank() } ?: "سورة $surahId"
 
   fun computePreviousAyah(surahId: Int, ayahNumber: Int): AyahCoord? {
     if (surahId <= 1 && ayahNumber <= 1) return null
@@ -122,20 +277,34 @@ class MutashabihatIndex internal constructor(
   }
 
   private fun highestAyahInSurah(surahId: Int): Int? {
-    val prefix = "$surahId:"
     var maxAyah = 0
-    for (k in versesByKey.keys) {
-      if (k.startsWith(prefix)) {
-        val a = k.substring(prefix.length).toIntOrNull() ?: continue
-        if (a > maxAyah) maxAyah = a
+    for (i in surahIds.indices) {
+      if (surahIds[i] == surahId && ayahNums[i] > maxAyah) {
+        maxAyah = ayahNums[i]
       }
     }
     return maxAyah.takeIf { it > 0 }
   }
 
-  fun hasVerseLoaded(verseKey: String): Boolean = versesByKey.containsKey(verseKey)
-
   companion object {
+    private class MutableIntList(initialCapacity: Int = 4) {
+      private var data = IntArray(initialCapacity)
+      private var size = 0
+
+      fun addUniqueSorted(value: Int) {
+        if (size > 0 && data[size - 1] == value) return
+        if (size == data.size) {
+          data = data.copyOf(data.size * 2)
+        }
+        data[size++] = value
+      }
+
+      fun toIntArray(): IntArray = data.copyOf(size)
+    }
+
+    private fun packBigram(w1: Int, w2: Int): Long =
+      (w1.toLong() shl 32) or (w2.toLong() and 0xFFFFFFFFL)
+
     fun parseVerseKey(verseKey: String): AyahCoord? {
       val colonIdx = verseKey.indexOf(':')
       if (colonIdx <= 0) return null
@@ -154,79 +323,129 @@ class MutashabihatIndex internal constructor(
         .joinToString(" ")
     }
 
-    fun fromRawJson(
-      phrasesJson: String,
-      phraseVersesJson: String,
+    fun fromVerses(
       verses: List<VerseDto>,
       surahs: List<SurahMeta>,
     ): MutashabihatIndex {
-      val parsedPhraseVerses = parsePhraseVersesJson(phraseVersesJson)
-      val parsedPhrases = parsePhrasesJson(phrasesJson)
-      val versesMap = LinkedHashMap<String, VerseDto>(verses.size.coerceAtLeast(16))
-      for (v in verses) {
-        versesMap.putIfAbsent(v.verse_key, v)
-      }
       val surahsMap = LinkedHashMap<Int, SurahMeta>(surahs.size.coerceAtLeast(16))
       for (s in surahs) {
         surahsMap[s.id] = s
       }
-      return MutashabihatIndex(
-        phraseVerses = parsedPhraseVerses,
-        phrases = parsedPhrases,
-        versesByKey = versesMap,
-        surahsById = surahsMap,
+      val orderedSurahIds = surahsMap.keys.sorted()
+
+      data class ParsedVerse(
+        val key: String,
+        val surahId: Int,
+        val ayahNumber: Int,
+        val pageNumber: Int,
+        val text: String,
       )
-    }
 
-    internal fun parsePhraseVersesJson(raw: String): Map<String, List<String>> {
-      val root = JSONObject(raw)
-      val map = HashMap<String, List<String>>(root.length())
-      val keys = root.keys()
-      while (keys.hasNext()) {
-        val vk = keys.next()
-        val arr = root.optJSONArray(vk) ?: continue
-        val ids = ArrayList<String>(arr.length())
-        for (i in 0 until arr.length()) {
-          val idStr = arr.opt(i)?.toString()?.trim().orEmpty()
-          if (idStr.isNotEmpty()) ids += idStr
-        }
-        if (ids.isNotEmpty()) {
-          map[vk] = ids
-        }
+      val deduped = LinkedHashMap<String, ParsedVerse>(verses.size.coerceAtLeast(16))
+      for (v in verses) {
+        val coord = parseVerseKey(v.verse_key) ?: continue
+        if (deduped.containsKey(coord.verseKey)) continue
+        val text = extractExactUthmaniText(v)
+        val page = v.page_number.takeIf { it in 1..604 }
+          ?: surahsMap[coord.surahId]?.startPage?.takeIf { it in 1..604 }
+          ?: 1
+        deduped[coord.verseKey] = ParsedVerse(
+          key = coord.verseKey,
+          surahId = coord.surahId,
+          ayahNumber = coord.ayahNumber,
+          pageNumber = page,
+          text = text,
+        )
       }
-      return map
-    }
 
-    internal fun parsePhrasesJson(raw: String): Map<String, Map<String, List<WordRange>>> {
-      val root = JSONObject(raw)
-      val map = HashMap<String, Map<String, List<WordRange>>>(root.length())
-      val keys = root.keys()
-      while (keys.hasNext()) {
-        val pid = keys.next()
-        val obj = root.optJSONObject(pid) ?: continue
-        val ayahObj = obj.optJSONObject("ayah") ?: continue
-        val ayahMap = HashMap<String, List<WordRange>>(ayahObj.length())
-        val ayahKeys = ayahObj.keys()
-        while (ayahKeys.hasNext()) {
-          val vk = ayahKeys.next()
-          val rangesArr = ayahObj.optJSONArray(vk) ?: continue
-          val wordRanges = ArrayList<WordRange>(rangesArr.length())
-          for (i in 0 until rangesArr.length()) {
-            val pair = rangesArr.optJSONArray(i) ?: continue
-            if (pair.length() < 2) continue
-            val fromW = pair.optInt(0, -1)
-            val toW = pair.optInt(1, -1)
-            if (fromW >= 1 && toW >= fromW) {
-              wordRanges += WordRange(fromWord = fromW, toWord = toW)
-            }
-          }
-          if (wordRanges.isNotEmpty()) {
-            ayahMap[vk] = wordRanges
+      val sortedVerses = deduped.values.sortedWith(
+        compareBy<ParsedVerse> { it.surahId }.thenBy { it.ayahNumber },
+      )
+
+      val n = sortedVerses.size
+      val verseKeys = Array(n) { "" }
+      val surahIds = IntArray(n)
+      val ayahNums = IntArray(n)
+      val pageNums = IntArray(n)
+      val texts = Array(n) { "" }
+      val ayahWordIds = Array(n) { IntArray(0) }
+      val tokenStarts = Array(n) { IntArray(0) }
+      val tokenEnds = Array(n) { IntArray(0) }
+      val currentTokensByAyah = Array<List<AyahWordToken>>(n) { emptyList() }
+      val verseKeyToIdx = HashMap<String, Int>((n * 4) / 3 + 16)
+
+      val vocab = HashMap<String, Int>(20_000)
+      val wordBuilders = HashMap<Int, MutableIntList>(20_000)
+      val bigramBuilders = HashMap<Long, MutableIntList>(60_000)
+
+      for (idx in 0 until n) {
+        val pv = sortedVerses[idx]
+        verseKeys[idx] = pv.key
+        surahIds[idx] = pv.surahId
+        ayahNums[idx] = pv.ayahNumber
+        pageNums[idx] = pv.pageNumber
+        texts[idx] = pv.text
+        verseKeyToIdx[pv.key] = idx
+
+        val spans = MutashabihatTextHighlighter.tokenizeWords(pv.text)
+        val m = spans.size
+        val wIds = IntArray(m)
+        val starts = IntArray(m)
+        val ends = IntArray(m)
+        val tokList = ArrayList<AyahWordToken>(m)
+
+        for (t in 0 until m) {
+          val span = spans[t]
+          val wId = vocab.getOrPut(span.normalized) { vocab.size }
+          wIds[t] = wId
+          starts[t] = span.charRange.first
+          ends[t] = span.charRange.last
+          tokList += AyahWordToken(
+            index = t,
+            wordId = wId,
+            normalized = span.normalized,
+            charRange = span.charRange,
+          )
+          wordBuilders.getOrPut(wId) { MutableIntList(4) }.addUniqueSorted(idx)
+          if (t > 0) {
+            val bigramKey = packBigram(wIds[t - 1], wId)
+            bigramBuilders.getOrPut(bigramKey) { MutableIntList(2) }.addUniqueSorted(idx)
           }
         }
-        map[pid] = ayahMap
+
+        ayahWordIds[idx] = wIds
+        tokenStarts[idx] = starts
+        tokenEnds[idx] = ends
+        currentTokensByAyah[idx] = tokList
       }
-      return map
+
+      val wordToAyahs = HashMap<Int, IntArray>((wordBuilders.size * 4) / 3 + 16)
+      for ((wId, list) in wordBuilders) {
+        wordToAyahs[wId] = list.toIntArray()
+      }
+
+      val bigramToAyahs = HashMap<Long, IntArray>((bigramBuilders.size * 4) / 3 + 16)
+      for ((bgKey, list) in bigramBuilders) {
+        bigramToAyahs[bgKey] = list.toIntArray()
+      }
+
+      return MutashabihatIndex(
+        verseKeys = verseKeys,
+        surahIds = surahIds,
+        ayahNums = ayahNums,
+        pageNums = pageNums,
+        texts = texts,
+        ayahWordIds = ayahWordIds,
+        tokenStarts = tokenStarts,
+        tokenEnds = tokenEnds,
+        currentTokensByAyah = currentTokensByAyah,
+        verseKeyToIdx = verseKeyToIdx,
+        surahsById = surahsMap,
+        orderedSurahIds = orderedSurahIds,
+        wordToAyahs = wordToAyahs,
+        bigramToAyahs = bigramToAyahs,
+        vocabularySize = vocab.size,
+      )
     }
   }
 }

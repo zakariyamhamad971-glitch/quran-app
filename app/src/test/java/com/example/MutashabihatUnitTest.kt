@@ -6,15 +6,12 @@ import com.example.data.integrity.VerifiedDiskCache
 import com.example.data.mutashabihat.MutashabihatIndex
 import com.example.data.mutashabihat.MutashabihatRepository
 import com.example.data.mutashabihat.MutashabihatTextHighlighter
-import com.example.data.mutashabihat.WordRange
-import com.example.data.quran.QuranWordSearchNormalizer
 import com.example.data.quran.SurahMeta
 import com.example.data.quran.VerseDto
-import com.example.data.quran.WordDto
+import com.example.ui.components.formatMutashabihatMenuLabel
 import com.example.ui.components.formatMutashabihatStatusLine
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -29,227 +26,202 @@ import org.robolectric.annotation.Config
 class MutashabihatUnitTest {
 
   private lateinit var app: Application
-  private lateinit var phrasesRaw: String
-  private lateinit var phraseVersesRaw: String
 
   private val sampleSurahs = listOf(
     SurahMeta(1, "الفاتحة", 5, 7, false, 1, 1, true),
     SurahMeta(2, "البقرة", 87, 286, true, 2, 49, false),
+    SurahMeta(11, "هود", 52, 123, true, 221, 235, true),
+    SurahMeta(27, "النمل", 48, 93, true, 377, 385, true),
+    SurahMeta(41, "فصلت", 61, 54, true, 477, 482, true),
+    SurahMeta(59, "الحشر", 101, 24, true, 545, 548, false),
     SurahMeta(113, "الفلق", 20, 5, true, 604, 604, true),
     SurahMeta(114, "الناس", 21, 6, true, 604, 604, true),
   )
 
+  private val verse1_1 = VerseDto(1, "1:1", 1, 1, 1, text_uthmani = "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
+  private val verse1_2 = VerseDto(2, "1:2", 1, 1, 1, text_uthmani = "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ")
+  private val verse1_3 = VerseDto(3, "1:3", 1, 1, 1, text_uthmani = "ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
+  private val verse1_7 = VerseDto(7, "1:7", 1, 1, 1, text_uthmani = "صِرَٰطَ ٱلَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ ٱلْمَغْضُوبِ عَلَيْهِمْ وَلَا ٱلضَّآلِّينَ")
+  private val verse2_1 = VerseDto(8, "2:1", 2, 1, 1, text_uthmani = "الٓمٓ")
+  private val verse2_163 = VerseDto(170, "2:163", 24, 2, 3, text_uthmani = "وَإِلَـٰهُكُمْ إِلَـٰهٌ وَٰحِدٌ ۖ لَّآ إِلَـٰهَ إِلَّا هُوَ ٱلرَّحْمَـٰنُ ٱلرَّحِيمُ")
+  private val verse2_181 = VerseDto(188, "2:181", 27, 2, 3, text_uthmani = "فَمَنۢ بَدَّلَهُۥ بَعْدَ مَا سَمِعَهُۥ فَإِنَّمَآ إِثْمُهُۥ عَلَى ٱلَّذِينَ يُبَدِّلُونَهُۥٓ ۚ إِنَّ ٱللَّهَ سَمِيعٌ عَلِيمٌ")
+  private val verse2_255 = VerseDto(262, "2:255", 42, 3, 5, text_uthmani = "ٱللَّهُ لَآ إِلَـٰهَ إِلَّا هُوَ ٱلْحَىُّ ٱلْقَيُّومُ ۚ لَا تَأْخُذُهُۥ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُۥ مَا فِى ٱلسَّمَـٰوَٰتِ وَمَا فِى ٱلْأَرْضِ ۗ")
+  private val verse11_41 = VerseDto(1514, "11:41", 226, 12, 23, text_uthmani = "۞ وَقَالَ ٱرْكَبُوا۟ فِيهَا بِسْمِ ٱللَّهِ مَجْر۪ىٰهَا وَمُرْسَىٰهَآ ۚ إِنَّ رَبِّى لَغَفُورٌ رَّحِيمٌ")
+  private val verse27_30 = VerseDto(3189, "27:30", 379, 19, 38, text_uthmani = "إِنَّهُۥ مِن سُلَيْمَـٰنَ وَإِنَّهُۥ بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
+  private val verse41_2 = VerseDto(4220, "41:2", 477, 24, 48, text_uthmani = "تَنزِيلٌ مِّنَ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ")
+  private val verse59_22 = VerseDto(5148, "59:22", 548, 28, 55, text_uthmani = "هُوَ ٱللَّهُ ٱلَّذِى لَآ إِلَـٰهَ إِلَّا هُوَ ۖ عَـٰلِمُ ٱلْغَيْبِ وَٱلشَّهَـٰدَةِ ۖ هُوَ ٱلرَّحْمَـٰنُ ٱلرَّحِيمُ")
+  private val verse59_23_like = VerseDto(9901, "2:10", 3, 1, 1, text_uthmani = "بَعْدَ مَا جَآءَكَ مِنَ ٱلْعِلْمِ")
   private val verse2_23 = VerseDto(
-    id = 30,
-    verse_key = "2:23",
-    page_number = 4,
-    juz_number = 1,
-    hizb_number = 1,
+    30,
+    "2:23",
+    4,
+    1,
+    1,
     text_uthmani = "وَإِن كُنتُمْ فِى رَيْبٍ مِّمَّا نَزَّلْنَا عَلَىٰ عَبْدِنَا فَأْتُوا۟ بِسُورَةٍ مِّن مِّثْلِهِۦ وَٱدْعُوا۟ شُهَدَآءَكُم مِّن دُونِ ٱللَّهِ إِن كُنتُمْ صَـٰدِقِينَ",
   )
 
-  private val verse2_107 = VerseDto(
-    id = 114,
-    verse_key = "2:107",
-    page_number = 17,
-    juz_number = 1,
-    hizb_number = 2,
-    text_uthmani = "أَلَمْ تَعْلَمْ أَنَّ ٱللَّهَ لَهُۥ مُلْكُ ٱلسَّمَـٰوَٰتِ وَٱلْأَرْضِ ۗ وَمَا لَكُم مِّن دُونِ ٱللَّهِ مِن وَلِىٍّ وَلَا نَصِيرٍ",
-  )
-
-  private val verse29_17 = VerseDto(
-    id = 3357,
-    verse_key = "29:17",
-    page_number = 398,
-    juz_number = 20,
-    hizb_number = 40,
-    text_uthmani = "إِنَّمَا تَعْبُدُونَ مِن دُونِ ٱللَّهِ أَوْثَـٰنًا وَتَخْلُقُونَ إِفْكًا ۚ إِنَّ ٱلَّذِينَ تَعْبُدُونَ مِن دُونِ ٱللَّهِ لَا يَمْلِكُونَ لَكُمْ رِزْقًا فَٱبْتَغُوا۟ عِندَ ٱللَّهِ ٱلرِّزْقَ وَٱعْبُدُوهُ وَٱشْكُرُوا۟ لَهُۥٓ ۖ إِلَيْهِ تُرْجَعُونَ",
-  )
-
-  private val verse2_255 = VerseDto(
-    id = 262,
-    verse_key = "2:255",
-    page_number = 42,
-    juz_number = 3,
-    hizb_number = 5,
-    text_uthmani = "ٱللَّهُ لَآ إِلَـٰهَ إِلَّا هُوَ ٱلْحَىُّ ٱلْقَيُّومُ ۚ لَا تَأْخُذُهُۥ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُۥ مَا فِى ٱلسَّمَـٰوَٰتِ وَمَا فِى ٱلْأَرْضِ ۗ مَن ذَا ٱلَّذِى يَشْفَعُ عِندَهُۥٓ إِلَّا بِإِذْنِهِۦ ۚ يَعْلَمُ مَا بَيْنَ أَيْدِيهِمْ وَمَا خَلْفَهُمْ ۖ وَلَا يُحِيطُونَ بِشَىْءٍ مِّنْ عِلْمِهِۦٓ إِلَّا بِمَا شَآءَ ۚ وَسِعَ كُرْسِيُّهُ ٱلسَّمَـٰوَٰتِ وَٱلْأَرْضَ ۖ وَلَا يَـُٔودُهُۥ حِفْظُهُمَا ۚ وَهُوَ ٱلْعَلِىُّ ٱلْعَظِيمُ",
-  )
-
-  private val verse2_181 = VerseDto(
-    id = 188,
-    verse_key = "2:181",
-    page_number = 27,
-    juz_number = 2,
-    hizb_number = 3,
-    text_uthmani = "فَمَنۢ بَدَّلَهُۥ بَعْدَ مَا سَمِعَهُۥ فَإِنَّمَآ إِثْمُهُۥ عَلَى ٱلَّذِينَ يُبَدِّلُونَهُۥٓ ۚ إِنَّ ٱللَّهَ سَمِيعٌ عَلِيمٌ",
-    words = listOf(
-      WordDto(1, 1, "word", 27, 1, text_uthmani = "فَمَنۢ"),
-      WordDto(2, 2, "word", 27, 1, text_uthmani = "بَدَّلَهُۥ"),
-      WordDto(3, 3, "word", 27, 1, text_uthmani = "بَعْدَ مَا"),
-      WordDto(4, 4, "word", 27, 1, text_uthmani = "سَمِعَهُۥ"),
-      WordDto(5, 5, "word", 27, 1, text_uthmani = "فَإِنَّمَآ"),
-      WordDto(6, 6, "word", 27, 1, text_uthmani = "إِثْمُهُۥ"),
-      WordDto(7, 7, "word", 27, 1, text_uthmani = "عَلَى"),
-      WordDto(8, 8, "word", 27, 1, text_uthmani = "ٱلَّذِينَ"),
-      WordDto(9, 9, "word", 27, 1, text_uthmani = "يُبَدِّلُونَهُۥٓ ۚ"),
-      WordDto(10, 10, "word", 27, 1, text_uthmani = "إِنَّ"),
-      WordDto(11, 11, "word", 27, 1, text_uthmani = "ٱللَّهَ"),
-      WordDto(12, 12, "word", 27, 1, text_uthmani = "سَمِيعٌ"),
-      WordDto(13, 13, "word", 27, 1, text_uthmani = "عَلِيمٌۭ"),
-    ),
+  private val basmalahCorpus = listOf(
+    verse1_1, verse1_2, verse1_3, verse1_7, verse2_1, verse2_163,
+    verse11_41, verse27_30, verse41_2, verse59_22,
   )
 
   @Before
   fun setUp() {
     app = ApplicationProvider.getApplicationContext()
-    phrasesRaw = app.assets.open(MutashabihatRepository.ASSET_PHRASES_PATH)
-      .bufferedReader(Charsets.UTF_8).use { it.readText() }
-    phraseVersesRaw = app.assets.open(MutashabihatRepository.ASSET_PHRASE_VERSES_PATH)
-      .bufferedReader(Charsets.UTF_8).use { it.readText() }
   }
 
   @Test
-  fun bundledAssets_haveExactExpectedByteSizesAndKeyCounts() {
-    val phrasesBytes = app.assets.open(MutashabihatRepository.ASSET_PHRASES_PATH).use { it.readBytes() }
-    val pvBytes = app.assets.open(MutashabihatRepository.ASSET_PHRASE_VERSES_PATH).use { it.readBytes() }
+  fun legacyAssetFiles_remainUntouchedOnDisk() {
+    val phrasesBytes = app.assets.open("mutashabihat/phrases.json").use { it.readBytes() }
+    val pvBytes = app.assets.open("mutashabihat/phrase_verses.json").use { it.readBytes() }
     assertEquals(133_899, phrasesBytes.size)
     assertEquals(41_256, pvBytes.size)
-
-    val index = MutashabihatIndex.fromRawJson(
-      phrasesJson = phrasesRaw,
-      phraseVersesJson = phraseVersesRaw,
-      verses = emptyList(),
-      surahs = sampleSurahs,
-    )
-    assertEquals(814, index.totalPhrasesCount)
-    assertEquals(2_232, index.totalIndexedVersesCount)
   }
 
   @Test
-  fun wordRangeCheck_2_23_words15To17_equalsMinDoonAllah() {
-    val extracted = MutashabihatTextHighlighter.extractWordsText(
-      ayahText = verse2_23.text_uthmani!!,
-      fromWord = 15,
-      toWord = 17,
-    )
-    assertEquals("مِّن دُونِ ٱللَّهِ", extracted)
-    assertEquals("من دون الله", QuranWordSearchNormalizer.normalizeKey(extracted))
-  }
-
-  @Test
-  fun wordRangeCheck_waqfMarksAndMergedWordsRemainExact() {
-    // 2:255 phrase 16251 = [14, 19] -> "مَا فِى ٱلسَّمَـٰوَٰتِ وَمَا فِى ٱلْأَرْضِ"
-    val extracted255 = MutashabihatTextHighlighter.extractWordsText(
-      ayahText = verse2_255.text_uthmani!!,
-      fromWord = 14,
-      toWord = 19,
-    )
-    assertEquals("ما فى السموت وما فى الأرض", QuranWordSearchNormalizer.normalizeKey(extracted255))
-
-    // 2:181 phrase 15774 = [10, 13] -> "إِنَّ ٱللَّهَ سَمِيعٌ عَلِيمٌ"
-    val extracted181 = MutashabihatTextHighlighter.extractWordsText(
-      ayahText = verse2_181.text_uthmani!!,
-      fromWord = 10,
-      toWord = 13,
-      apiWords = verse2_181.words,
-    )
-    assertEquals("إن الله سميع عليم", QuranWordSearchNormalizer.normalizeKey(extracted181))
-  }
-
-  @Test
-  fun orderingAndCountAndMerging_2_23_isSortedBySurahThenAyahWithUniqueEntries() {
-    val index = MutashabihatIndex.fromRawJson(
-      phrasesJson = phrasesRaw,
-      phraseVersesJson = phraseVersesRaw,
-      verses = listOf(verse2_23, verse2_107, verse29_17),
-      surahs = sampleSurahs,
-    )
-    val result = index.query(surahId = 2, ayahNumber = 23)
-
-    // Current ayah itself must not appear in similarAyahs
-    assertTrue(result.similarAyahs.none { it.verseKey == "2:23" })
-    // All entries unique
-    assertEquals(result.similarAyahs.map { it.verseKey }.distinct().size, result.similarAyahs.size)
-    // Strict surah ascending then ayah ascending
-    val keys = result.similarAyahs.map { it.surahId to it.ayahNumber }
-    assertEquals(keys.sortedWith(compareBy({ it.first }, { it.second })), keys)
-
-    // Count & status line match
-    assertTrue(result.similarAyahs.isNotEmpty())
+  fun tokenizationAndNormalization_skipsStandaloneWaqfAndRubMarksAndSplitsMergedWords() {
+    // 11:41 has standalone rub el-hizb `۞` and waqf `ۚ`
+    val tokens1141 = MutashabihatTextHighlighter.tokenizeWords(verse11_41.text_uthmani!!)
     assertEquals(
-      "متوفر: ${com.example.data.prayer.PrayerFormatters.toArabicIndicDigits(result.similarAyahs.size)} آية متشابهة",
-      formatMutashabihatStatusLine(result.similarAyahs.size),
+      listOf("وقال", "اركبوا", "فيها", "بسم", "الله", "مجرىها", "ومرسىها", "إن", "ربى", "لغفور", "رحيم"),
+      tokens1141.map { it.normalized },
     )
 
-    // 2:107 shares both phrases 50 and 16379 -> merged into ONE entry with both phrases
-    val entry2_107 = result.similarAyahs.firstOrNull { it.verseKey == "2:107" }
-    assertNotNull(entry2_107)
-    assertEquals(setOf("50", "16379"), entry2_107!!.sharedPhrases.map { it.phraseId }.toSet())
-    assertEquals(1, entry2_107.highlightCharRanges.size)
-    val range107 = entry2_107.highlightCharRanges.first()
-    assertEquals(
-      "من دون الله",
-      QuranWordSearchNormalizer.normalizeKey(entry2_107.ayahText.substring(range107.first, range107.last + 1)),
-    )
+    // Hamza seats and ya/alef-maqsura remain distinct (أ vs إ vs ء, ي vs ى)
+    assertEquals("إن", MutashabihatTextHighlighter.normalizeWord("إِنَّ"))
+    assertEquals("أن", MutashabihatTextHighlighter.normalizeWord("أَنْ"))
+    assertEquals("على", MutashabihatTextHighlighter.normalizeWord("عَلَىٰ"))
+    assertEquals("القيوم", MutashabihatTextHighlighter.normalizeWord("ٱلْقَيُّومُ"))
 
-    // 29:17 has both phrases (50 at [13,15],[3,5] and 16379 at [12,14]) -> merged into ONE entry
-    val entry29_17 = result.similarAyahs.firstOrNull { it.verseKey == "29:17" }
-    assertNotNull(entry29_17)
-    assertEquals(setOf("50", "16379"), entry29_17!!.sharedPhrases.map { it.phraseId }.toSet())
-    assertEquals(2, entry29_17.highlightCharRanges.size)
-    val highlightedSnippets = entry29_17.highlightCharRanges.map { r ->
-      QuranWordSearchNormalizer.normalizeKey(entry29_17.ayahText.substring(r.first, r.last + 1))
-    }
-    assertEquals(listOf("من دون الله", "من دون الله لا"), highlightedSnippets)
+    // 2:181 "بَعْدَ مَا" tokenizes cleanly as two words ("بعد", "ما")
+    val tokens181 = MutashabihatTextHighlighter.tokenizeWords(verse2_181.text_uthmani!!)
+    val badIdx = tokens181.indexOfFirst { it.normalized == "بعد" }
+    assertTrue(badIdx >= 0)
+    assertEquals("ما", tokens181[badIdx + 1].normalized)
+
+    // Matching 2:181 with another ayah containing "بعد ما" highlights "بَعْدَ مَا"
+    val idx = MutashabihatIndex.fromVerses(listOf(verse2_181, verse59_23_like), sampleSurahs)
+    val res = idx.query(surahId = 2, ayahNumber = 181)
+    assertEquals(1, res.similarAyahs.size)
+    val hit = res.similarAyahs.first()
+    val range = hit.highlightCharRanges.first()
+    assertEquals("بَعْدَ مَا", hit.ayahText.substring(range.first, range.last + 1))
   }
 
   @Test
-  fun emptyState_ayahWithNoMutashabihat_showsUnavailableStatus() {
-    val index = MutashabihatIndex.fromRawJson(
-      phrasesJson = phrasesRaw,
-      phraseVersesJson = phraseVersesRaw,
-      verses = emptyList(),
+  fun bigramMatching_matchesBeginningMiddleAndEnd_andExcludesSingleWordMatches() {
+    val index = MutashabihatIndex.fromVerses(
+      verses = listOf(verse1_1, verse1_2, verse2_23, verse2_255),
       surahs = sampleSurahs,
     )
-    val res1_1 = index.query(surahId = 1, ayahNumber = 1)
+    // 1:1 shares only single word "ٱلْحَمْدُ"? No, 1:1 has no shared bigram with 1:2, 2:23, or 2:255
+    // (1:1 shares "الله" only as a single word with 2:255 / 2:23, which must NOT match in minWords=2)
+    val res1_1 = index.query(1, 1, minConsecutiveWords = 2)
     assertTrue(res1_1.similarAyahs.isEmpty())
+
+    // Middle-to-end match test
+    val middle = VerseDto(100, "2:20", 4, 1, 1, text_uthmani = "أَوَّلُ ٱلْقَوْلِ بَيْنَ يَدَيْهِ آخِرُهُ")
+    val end = VerseDto(101, "2:21", 4, 1, 1, text_uthmani = "مَا كَانَ بَيْنَ يَدَيْهِ")
+    val begin = VerseDto(102, "2:22", 4, 1, 1, text_uthmani = "بَيْنَ يَدَيْهِ هُدًى")
+    val posIndex = MutashabihatIndex.fromVerses(listOf(middle, end, begin), sampleSurahs)
+    val posRes = posIndex.query(2, 20, minConsecutiveWords = 2)
+    assertEquals(listOf("2:21", "2:22"), posRes.similarAyahs.map { it.verseKey })
+  }
+
+  @Test
+  fun ayah1_1_matchesAllExpectedAyahsInOrderAndExcludesSelf() {
+    val index = MutashabihatIndex.fromVerses(basmalahCorpus, sampleSurahs)
+    val res = index.query(surahId = 1, ayahNumber = 1, minConsecutiveWords = 2)
+
+    // Current ayah 1:1 excluded
+    assertTrue(res.similarAyahs.none { it.verseKey == "1:1" })
+
+    // Includes 1:3, 2:163, 27:30, 41:2 plus 11:41 and 59:22 strictly sorted by (surahId, ayahNumber)
     assertEquals(
-      "غير متوفر: لا توجد آيات متشابهة لهذه الآية",
-      formatMutashabihatStatusLine(res1_1.similarAyahs.size),
+      listOf("1:3", "2:163", "11:41", "27:30", "41:2", "59:22"),
+      res.similarAyahs.map { it.verseKey },
     )
+    assertEquals(6, index.countDefaultMatches(1, 1, minWords = 2))
+
+    // Verify 27:30 highlights maximal 4-word run "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ"
+    val entry27_30 = res.similarAyahs.first { it.verseKey == "27:30" }
+    assertEquals(1, entry27_30.highlightCharRanges.size)
+    val r27 = entry27_30.highlightCharRanges.first()
+    assertEquals(
+      "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ",
+      entry27_30.ayahText.substring(r27.first, r27.last + 1),
+    )
+
+    // Verify 11:41 highlights "بِسْمِ ٱللَّهِ"
+    val entry11_41 = res.similarAyahs.first { it.verseKey == "11:41" }
+    val r11 = entry11_41.highlightCharRanges.first()
+    assertEquals(
+      "بِسْمِ ٱللَّهِ",
+      entry11_41.ayahText.substring(r11.first, r11.last + 1),
+    )
+  }
+
+  @Test
+  fun minWordsFilter_narrowsResultsStrictlyFrom2To5() {
+    val index = MutashabihatIndex.fromVerses(basmalahCorpus, sampleSurahs)
+
+    val min2 = index.query(1, 1, minConsecutiveWords = 2)
+    val min3 = index.query(1, 1, minConsecutiveWords = 3)
+    val min4 = index.query(1, 1, minConsecutiveWords = 4)
+    val min5 = index.query(1, 1, minConsecutiveWords = 5)
+
+    assertEquals(listOf("1:3", "2:163", "11:41", "27:30", "41:2", "59:22"), min2.similarAyahs.map { it.verseKey })
+    assertEquals(listOf("27:30"), min3.similarAyahs.map { it.verseKey })
+    assertEquals(listOf("27:30"), min4.similarAyahs.map { it.verseKey })
+    assertTrue(min5.similarAyahs.isEmpty())
+  }
+
+  @Test
+  fun wordAndPhraseSelection_countsExactAyahsContainingConsecutivePhrase() {
+    val index = MutashabihatIndex.fromVerses(basmalahCorpus, sampleSurahs)
+
+    // Select words [0..1] in 1:1 -> "بِسْمِ ٱللَّهِ" (only 1:1, 11:41, 27:30 contain consecutive "بسم الله")
+    val phraseRes = index.query(surahId = 1, ayahNumber = 1, selectedWordRange = 0..1)
+    assertEquals(listOf("1:1", "11:41", "27:30"), phraseRes.similarAyahs.map { it.verseKey })
+    assertEquals("بِسْمِ ٱللَّهِ", phraseRes.selectedPhraseDisplay)
+    assertEquals(
+      "٣ آية تحتوي على: بِسْمِ ٱللَّهِ",
+      formatMutashabihatStatusLine(phraseRes.similarAyahs.size, phraseRes.selectedPhraseDisplay),
+    )
+
+    // Select single word [3..3] in 1:1 -> "ٱلرَّحِيمِ" (matches 1:1, 1:3, 2:163, 27:30, 41:2, 59:22)
+    val singleWordRes = index.query(surahId = 1, ayahNumber = 1, selectedWordRange = 3..3)
+    assertEquals(
+      listOf("1:1", "1:3", "2:163", "27:30", "41:2", "59:22"),
+      singleWordRes.similarAyahs.map { it.verseKey },
+    )
+    assertEquals("ٱلرَّحِيمِ", singleWordRes.selectedPhraseDisplay)
   }
 
   @Test
   fun navigation_crossesSurahBoundariesAndDisablesEndpoints() {
-    val index = MutashabihatIndex.fromRawJson(
-      phrasesJson = phrasesRaw,
-      phraseVersesJson = phraseVersesRaw,
-      verses = emptyList(),
+    val index = MutashabihatIndex.fromVerses(
+      verses = listOf(verse1_1, verse1_7, verse2_1),
       surahs = sampleSurahs,
     )
 
-    // First ayah of Al-Fatiha: no previous, next is 1:2
     val first = index.query(1, 1)
     assertNull(first.previousAyah)
     assertEquals(1, first.nextAyah?.surahId)
     assertEquals(2, first.nextAyah?.ayahNumber)
 
-    // Last ayah of Al-Fatiha (1:7): next crosses to 2:1
     val lastFatiha = index.query(1, 7)
     assertEquals(2, lastFatiha.nextAyah?.surahId)
     assertEquals(1, lastFatiha.nextAyah?.ayahNumber)
 
-    // First ayah of Al-Baqarah (2:1): previous crosses back to 1:7
     val firstBaqarah = index.query(2, 1)
     assertEquals(1, firstBaqarah.previousAyah?.surahId)
     assertEquals(7, firstBaqarah.previousAyah?.ayahNumber)
 
-    // First ayah of An-Nas (114:1): previous crosses back to 113:5
     val firstNas = index.query(114, 1)
     assertEquals(113, firstNas.previousAyah?.surahId)
     assertEquals(5, firstNas.previousAyah?.ayahNumber)
 
-    // Last ayah of An-Nas (114:6): no next
     val lastNas = index.query(114, 6)
     assertEquals(114, lastNas.previousAyah?.surahId)
     assertEquals(5, lastNas.previousAyah?.ayahNumber)
@@ -257,14 +229,37 @@ class MutashabihatUnitTest {
   }
 
   @Test
-  fun repository_buildsLazilyInMemoryWithoutNetwork() = runBlocking {
-    val repo = MutashabihatRepository(app, VerifiedDiskCache(app))
+  fun menuLabel_formatsMatchedCountAndUnavailableState() {
+    val index = MutashabihatIndex.fromVerses(basmalahCorpus, sampleSurahs)
+    val countWithMatches = index.countDefaultMatches(1, 1, minWords = 2)
+    val countWithoutMatches = index.countDefaultMatches(1, 2, minWords = 2)
+
+    assertEquals(6, countWithMatches)
+    assertEquals(0, countWithoutMatches)
+    assertEquals("المتشابهات • ٦ آية", formatMutashabihatMenuLabel(countWithMatches))
+    assertEquals("المتشابهات • غير متوفر", formatMutashabihatMenuLabel(countWithoutMatches))
+  }
+
+  @Test
+  fun repository_buildsLazilyInMemoryFromVerifiedDiskCacheWithoutNetwork() = runBlocking {
+    val cache = VerifiedDiskCache(app)
+    val samplePageJson = """
+      {
+        "verses": [
+          {"id": 1, "verse_key": "1:1", "page_number": 1, "juz_number": 1, "hizb_number": 1, "text_uthmani": "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ"},
+          {"id": 3, "verse_key": "1:3", "page_number": 1, "juz_number": 1, "hizb_number": 1, "text_uthmani": "ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ"}
+        ]
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+    cache.writeVerifiedBytes("api/page_1.json", samplePageJson)
+
+    val repo = MutashabihatRepository(app, cache)
     assertNull(repo.getCachedIndexOrNull())
 
     val first = repo.ensureIndexReady(fallbackSurahs = sampleSurahs).getOrThrow()
     val second = repo.ensureIndexReady(fallbackSurahs = sampleSurahs).getOrThrow()
     assertSame(first, second)
-    assertEquals(814, first.totalPhrasesCount)
-    assertEquals(2_232, first.totalIndexedVersesCount)
+    assertEquals(2, first.totalIndexedVersesCount)
+    assertEquals(listOf("1:3"), first.query(1, 1).similarAyahs.map { it.verseKey })
   }
 }

@@ -13,6 +13,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +25,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -49,6 +51,8 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,7 +67,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +80,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,11 +88,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.mutashabihat.AyahWordToken
 import com.example.data.mutashabihat.MutashabihatResult
 import com.example.data.mutashabihat.MutashabihatUiState
 import com.example.data.mutashabihat.SimilarAyahEntry
 import com.example.data.prayer.PrayerFormatters
 import com.example.ui.theme.AmiriFontFamily
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +102,9 @@ fun MutashabihatScreen(
   uiState: MutashabihatUiState,
   onBack: () -> Unit,
   onNavigateToAyah: (surahId: Int, ayahNumber: Int, direction: Int) -> Unit,
+  onSelectMinWords: (Int) -> Unit,
+  onTapWord: (tokenIndex: Int) -> Unit,
+  onClearWordSelection: () -> Unit,
   onGoToReaderAyah: (verseKey: String, pageNumber: Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -200,6 +212,9 @@ fun MutashabihatScreen(
               isLandscape = isLandscape,
               reduceAnimations = reduceAnimations,
               onNavigateToAyah = onNavigateToAyah,
+              onSelectMinWords = onSelectMinWords,
+              onTapWord = onTapWord,
+              onClearWordSelection = onClearWordSelection,
               onGoToReaderAyah = onGoToReaderAyah,
               modifier = contentModifier,
             )
@@ -217,6 +232,9 @@ private fun MutashabihatReadyBody(
   isLandscape: Boolean,
   reduceAnimations: Boolean,
   onNavigateToAyah: (surahId: Int, ayahNumber: Int, direction: Int) -> Unit,
+  onSelectMinWords: (Int) -> Unit,
+  onTapWord: (tokenIndex: Int) -> Unit,
+  onClearWordSelection: () -> Unit,
   onGoToReaderAyah: (verseKey: String, pageNumber: Int) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -232,7 +250,6 @@ private fun MutashabihatReadyBody(
         EnterTransition.None togetherWith ExitTransition.None
       } else {
         val dir = if (navigationDirection < 0) -1 else 1
-        // RTL: moving to next ayah (dir > 0) slides gently in from start/left-to-right feel
         val enter = slideInHorizontally(
           animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
           initialOffsetX = { fullWidth -> -dir * (fullWidth / 5) },
@@ -264,14 +281,17 @@ private fun MutashabihatReadyBody(
     },
   ) { currentResult ->
     val listState = rememberLazyListState()
-    LaunchedEffect(currentResult.currentVerseKey) {
+    LaunchedEffect(
+      currentResult.currentVerseKey,
+      currentResult.selectedWordRange,
+      currentResult.minConsecutiveWords,
+    ) {
       listState.scrollToItem(0)
     }
 
     Column(
       modifier = Modifier.fillMaxSize(),
     ) {
-      // Fixed Top Section: current ayah + Prev/Next arrows + status line
       CurrentAyahFixedHeader(
         result = currentResult,
         isLandscape = isLandscape,
@@ -285,6 +305,9 @@ private fun MutashabihatReadyBody(
             onNavigateToAyah(next.surahId, next.ayahNumber, 1)
           }
         },
+        onSelectMinWords = onSelectMinWords,
+        onTapWord = onTapWord,
+        onClearWordSelection = onClearWordSelection,
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
@@ -305,7 +328,11 @@ private fun MutashabihatReadyBody(
             modifier = Modifier.testTag("mutashabihat_empty_state"),
           ) {
             Text(
-              text = "غير متوفر: لا توجد آيات متشابهة لهذه الآية",
+              text = if (currentResult.selectedWordRange != null) {
+                "لا توجد آيات تحتوي على العبارة المحددة"
+              } else {
+                "غير متوفر: لا توجد آيات متشابهة لهذه الآية"
+              },
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center,
@@ -354,13 +381,54 @@ private fun CurrentAyahFixedHeader(
   isLandscape: Boolean,
   onPrevious: () -> Unit,
   onNext: () -> Unit,
+  onSelectMinWords: (Int) -> Unit,
+  onTapWord: (Int) -> Unit,
+  onClearWordSelection: () -> Unit,
 ) {
   val surahAndAyahLabel = remember(result.surahName, result.ayahNumber) {
     "${result.surahName} • ${PrayerFormatters.toArabicIndicDigits(result.ayahNumber)}"
   }
-  val statusText = remember(result.similarAyahs.size) {
-    formatMutashabihatStatusLine(result.similarAyahs.size)
+  val statusText = remember(
+    result.similarAyahs.size,
+    result.selectedWordRange,
+    result.selectedPhraseDisplay,
+  ) {
+    formatMutashabihatStatusLine(
+      similarCount = result.similarAyahs.size,
+      selectedPhraseDisplay = result.selectedWordRange?.let { result.selectedPhraseDisplay },
+    )
   }
+
+  val highlightBg = MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+  val highlightColor = MaterialTheme.colorScheme.primary
+  val currentSelectionCharRanges = remember(result.selectedWordRange, result.currentWordTokens) {
+    val sel = result.selectedWordRange
+    val tokens = result.currentWordTokens
+    if (sel == null || tokens.isEmpty()) {
+      emptyList()
+    } else {
+      val from = sel.first.coerceIn(0, tokens.lastIndex)
+      val to = sel.last.coerceIn(from, tokens.lastIndex)
+      listOf(tokens[from].charRange.first..tokens[to].charRange.last)
+    }
+  }
+  val currentAyahAnnotated = remember(
+    result.currentAyahText,
+    currentSelectionCharRanges,
+    highlightBg,
+    highlightColor,
+  ) {
+    buildMutashabihatHighlightedText(
+      text = result.currentAyahText.ifBlank { "نص الآية غير متاح محلياً" },
+      ranges = currentSelectionCharRanges,
+      highlightBg = highlightBg,
+      highlightColor = highlightColor,
+    )
+  }
+
+  var textLayoutResult by remember(result.currentVerseKey) { mutableStateOf<TextLayoutResult?>(null) }
+  val latestTokens by rememberUpdatedState(result.currentWordTokens)
+  val latestOnTapWord by rememberUpdatedState(onTapWord)
 
   Surface(
     color = MaterialTheme.colorScheme.surface,
@@ -370,8 +438,8 @@ private fun CurrentAyahFixedHeader(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = if (isLandscape) 8.dp else 12.dp),
-      verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 10.dp),
+        .padding(horizontal = 16.dp, vertical = if (isLandscape) 8.dp else 10.dp),
+      verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -458,11 +526,12 @@ private fun CurrentAyahFixedHeader(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(max = if (isLandscape) 136.dp else 210.dp),
+          .heightIn(max = if (isLandscape) 128.dp else 190.dp),
       ) {
         val textScroll = rememberScrollState()
         Text(
-          text = result.currentAyahText.ifBlank { "نص الآية غير متاح محلياً" },
+          text = currentAyahAnnotated,
+          onTextLayout = { textLayoutResult = it },
           style = MaterialTheme.typography.bodyLarge.copy(
             fontFamily = AmiriFontFamily,
             fontSize = if (isLandscape) 18.sp else 20.sp,
@@ -475,9 +544,90 @@ private fun CurrentAyahFixedHeader(
           modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(textScroll)
+            .pointerInput(result.currentVerseKey) {
+              detectTapGestures { tapOffset ->
+                val layout = textLayoutResult ?: return@detectTapGestures
+                val tokens = latestTokens
+                if (tokens.isEmpty()) return@detectTapGestures
+                val charOffset = layout.getOffsetForPosition(tapOffset)
+                val tappedIdx = findTappedTokenIndex(charOffset = charOffset, tokens = tokens)
+                if (tappedIdx != null) {
+                  latestOnTapWord(tappedIdx)
+                }
+              }
+            }
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("mutashabihat_current_ayah_text"),
         )
+      }
+
+      if (result.selectedWordRange == null) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          MIN_WORDS_FILTER_OPTIONS.forEach { (minWords, label) ->
+            val selected = result.minConsecutiveWords == minWords
+            FilterChip(
+              selected = selected,
+              onClick = { onSelectMinWords(minWords) },
+              label = {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelMedium,
+                  maxLines = 1,
+                )
+              },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.primary,
+              ),
+              modifier = Modifier.testTag("mutashabihat_min_words_$minWords"),
+            )
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = if (result.selectedWordRange.first == result.selectedWordRange.last) {
+              "اضغط كلمة أخرى لتحديد نطاق"
+            } else {
+              "تم تحديد ${PrayerFormatters.toArabicIndicDigits(result.selectedWordRange.last - result.selectedWordRange.first + 1)} كلمات"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FilledTonalButton(
+            onClick = onClearWordSelection,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+              containerColor = MaterialTheme.colorScheme.secondaryContainer,
+              contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ),
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("mutashabihat_clear_selection"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = "إلغاء التحديد",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            )
+          }
+        }
       }
 
       Surface(
@@ -498,6 +648,8 @@ private fun CurrentAyahFixedHeader(
             MaterialTheme.colorScheme.onSurfaceVariant
           },
           textAlign = TextAlign.Center,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -544,7 +696,6 @@ private fun SimilarAyahCard(
         .padding(horizontal = 16.dp, vertical = 14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      // 1) Header line: surah name + ayah number
       Text(
         text = displayHeader,
         style = MaterialTheme.typography.titleMedium.copy(
@@ -555,7 +706,6 @@ private fun SimilarAyahCard(
         modifier = Modifier.testTag("mutashabihat_card_header_${item.verseKey}"),
       )
 
-      // 2) & 3) COMPLETE ayah text (no truncation) with softly highlighted shared phrase(s)
       Text(
         text = annotatedText,
         style = MaterialTheme.typography.bodyLarge.copy(
@@ -572,7 +722,6 @@ private fun SimilarAyahCard(
           .testTag("mutashabihat_card_text_${item.verseKey}"),
       )
 
-      // 4) Small "اذهب للآية" button
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -605,7 +754,52 @@ private fun SimilarAyahCard(
   }
 }
 
-internal fun formatMutashabihatStatusLine(similarCount: Int): String {
+private val MIN_WORDS_FILTER_OPTIONS = listOf(
+  2 to "كلمتان فأكثر",
+  3 to "٣ كلمات فأكثر",
+  4 to "٤ كلمات فأكثر",
+  5 to "٥ كلمات فأكثر",
+)
+
+internal fun findTappedTokenIndex(
+  charOffset: Int,
+  tokens: List<AyahWordToken>,
+): Int? {
+  if (tokens.isEmpty()) return null
+  tokens.firstOrNull { charOffset in it.charRange }?.let { return it.index }
+  tokens.firstOrNull { (charOffset - 1) in it.charRange }?.let { return it.index }
+
+  var bestIdx: Int? = null
+  var bestDist = Int.MAX_VALUE
+  for (tok in tokens) {
+    val d = when {
+      charOffset < tok.charRange.first -> tok.charRange.first - charOffset
+      charOffset > tok.charRange.last -> charOffset - tok.charRange.last
+      else -> 0
+    }
+    if (d < bestDist) {
+      bestDist = d
+      bestIdx = tok.index
+    }
+  }
+  return if (bestDist <= 4) bestIdx else null
+}
+
+internal fun formatMutashabihatMenuLabel(count: Int): String {
+  return if (count > 0) {
+    "المتشابهات • ${PrayerFormatters.toArabicIndicDigits(count)} آية"
+  } else {
+    "المتشابهات • غير متوفر"
+  }
+}
+
+internal fun formatMutashabihatStatusLine(
+  similarCount: Int,
+  selectedPhraseDisplay: String? = null,
+): String {
+  if (!selectedPhraseDisplay.isNullOrBlank()) {
+    return "${PrayerFormatters.toArabicIndicDigits(similarCount)} آية تحتوي على: $selectedPhraseDisplay"
+  }
   return if (similarCount > 0) {
     "متوفر: ${PrayerFormatters.toArabicIndicDigits(similarCount)} آية متشابهة"
   } else {

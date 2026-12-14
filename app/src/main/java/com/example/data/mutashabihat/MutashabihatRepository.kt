@@ -3,7 +3,6 @@ package com.example.data.mutashabihat
 import android.content.Context
 import com.example.data.integrity.VerifiedDiskCache
 import com.example.data.quran.ChaptersResponse
-import com.example.data.quran.CreditSourceInfo
 import com.example.data.quran.QuranApiClient
 import com.example.data.quran.SurahMeta
 import com.example.data.quran.VerseDto
@@ -19,14 +18,15 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
- * 100% offline Mutashabihat repository.
- * - Bundled QUL Mutashabihat data lives in `assets/mutashabihat/`.
+ * 100% offline word-based Mutashabihat repository.
  * - Quran ayah texts and surah metadata come exclusively from the app's own local verified cache
  *   (`VerifiedDiskCache`), with zero network calls at runtime.
- * - Index is built lazily on first use on a background thread and kept in memory afterwards.
+ * - Does not read `phrases.json` or `phrase_verses.json`.
+ * - Word & bigram inverted index is built lazily on first use on a background thread and cached
+ *   in memory for instant repeated lookups.
  */
 class MutashabihatRepository(
-  private val context: Context,
+  @Suppress("unused") private val context: Context,
   private val diskCache: VerifiedDiskCache,
 ) {
   private val pageAdapter = QuranApiClient.moshi.adapter(VersesByPageResponse::class.java)
@@ -47,22 +47,11 @@ class MutashabihatRepository(
       cachedIndex?.let { return@withLock it }
 
       withContext(Dispatchers.IO) {
-        val phrasesJson = context.assets
-          .open(ASSET_PHRASES_PATH)
-          .bufferedReader(Charsets.UTF_8)
-          .use { it.readText() }
-        val phraseVersesJson = context.assets
-          .open(ASSET_PHRASE_VERSES_PATH)
-          .bufferedReader(Charsets.UTF_8)
-          .use { it.readText() }
-
         val surahs = readCachedSurahs().ifEmpty { fallbackSurahs }
         val allVerses = readAllCachedVerses()
 
         val index = withContext(Dispatchers.Default) {
-          MutashabihatIndex.fromRawJson(
-            phrasesJson = phrasesJson,
-            phraseVersesJson = phraseVersesJson,
+          MutashabihatIndex.fromVerses(
             verses = allVerses,
             surahs = surahs,
           )
@@ -116,18 +105,7 @@ class MutashabihatRepository(
   }
 
   companion object {
-    const val ASSET_PHRASES_PATH = "mutashabihat/phrases.json"
-    const val ASSET_PHRASE_VERSES_PATH = "mutashabihat/phrase_verses.json"
     private const val TOTAL_MUSHAF_PAGES = 604
     private const val TOTAL_QURAN_AYAHS_ESTIMATE = 6236
-
-    fun creditSourceInfo(): CreditSourceInfo = CreditSourceInfo(
-      id = "qul_mutashabihat",
-      title = "المتشابهات: Quranic Universal Library (QUL) – Tarteel",
-      organization = "Quranic Universal Library (QUL) – Tarteel",
-      url = "https://qul.tarteel.ai/resources/mutashabihat/mutashabihat-ul-quran",
-      license = "غير مؤكد بعد (لم يُعرض ترخيص مؤكد على صفحة المصدر)",
-      usage = "عرض الآيات المتشابهة في مصحف المدينة ومصحف التجويد الملون دون اتصال بالإنترنت",
-    )
   }
 }

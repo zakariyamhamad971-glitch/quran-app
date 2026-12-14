@@ -157,6 +157,7 @@ import com.example.ui.components.InsightsSourceFilter
 import com.example.data.adhkar.AdhkarReminderCategoryResolver
 import com.example.data.adhkar.AdhkarReminderType
 import com.example.data.bookmarks.BookmarkColorTag
+import com.example.data.mutashabihat.MenuMutashabihatState
 import com.example.data.mutashabihat.MutashabihatUiState
 import com.example.ui.components.AdhkarRemindersScreen
 import com.example.ui.components.BookmarkNoteEditorDialog
@@ -167,6 +168,7 @@ import com.example.ui.components.MushafPageFrame
 import com.example.ui.components.MushafSelectorScreen
 import com.example.ui.components.MushafsManagerScreen
 import com.example.ui.components.MutashabihatScreen
+import com.example.ui.components.formatMutashabihatMenuLabel
 import com.example.ui.components.OtherRiwayaChooserSheet
 import com.example.ui.components.PageSelectionRootRect
 import com.example.ui.components.PlaybackControlSheet
@@ -297,6 +299,7 @@ private fun ReaderScreenContent(
   val isInsightsOpen = insightsState !is VerseInsightsUiState.Hidden
   val mutashabihatState by viewModel.mutashabihatState.collectAsStateWithLifecycle()
   val isMutashabihatOpen = mutashabihatState !is MutashabihatUiState.Hidden
+  val menuMutashabihatState by viewModel.menuMutashabihatState.collectAsStateWithLifecycle()
   val activePlayingVerseKeyProvider = remember(activeVerseState, uiState.activeMushafHasPageToAyahMapping) {
     if (uiState.activeMushafHasPageToAyahMapping) {
       { activeVerseState.value }
@@ -2094,9 +2097,19 @@ private fun ReaderScreenContent(
       )
     }
 
-    if (selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isMutashabihatOpen && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !uiState.activeMushafIsPdf) {
+    val isMutashabihatEnabledMushaf = activeMushafIdResolved == "madinah_1421" || activeMushafIdResolved == "tajweed_v4"
+    val firstSelectedVerseKey = selectedVerseKeys.firstOrNull()
+    val shouldShowSelectionBar = selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isMutashabihatOpen && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !uiState.activeMushafIsPdf
+    LaunchedEffect(firstSelectedVerseKey, shouldShowSelectionBar, isMutashabihatEnabledMushaf) {
+      if (shouldShowSelectionBar && isMutashabihatEnabledMushaf && firstSelectedVerseKey != null) {
+        viewModel.prepareMenuMutashabihatCount(firstSelectedVerseKey)
+      } else {
+        viewModel.prepareMenuMutashabihatCount(null)
+      }
+    }
+
+    if (shouldShowSelectionBar) {
       val allSelectedBookmarked = selectedVerseKeys.all { ayahBookmarkKeySet.contains(it) }
-      val isMutashabihatEnabledMushaf = activeMushafIdResolved == "madinah_1421" || activeMushafIdResolved == "tajweed_v4"
       AyahSelectionActionBar(
         selectionRect = activeSelectionRectLocal,
         rootWidthPx = rootWidthPx,
@@ -2104,6 +2117,8 @@ private fun ReaderScreenContent(
         isTopChromeVisible = isChromeVisible,
         isBookmarked = allSelectedBookmarked,
         showMutashabihat = isMutashabihatEnabledMushaf,
+        firstSelectedVerseKey = firstSelectedVerseKey,
+        menuMutashabihatState = menuMutashabihatState,
         onPlay = {
           viewModel.playFromSelectedAyahs()
           isCompactPlayerDocked = true
@@ -2318,6 +2333,15 @@ private fun ReaderScreenContent(
         onNavigateToAyah = remember(viewModel) {
           { sId, aNum, dir -> viewModel.navigateMutashabihatTo(sId, aNum, dir) }
         },
+        onSelectMinWords = remember(viewModel) {
+          { minW -> viewModel.setMutashabihatMinWords(minW) }
+        },
+        onTapWord = remember(viewModel) {
+          { tokIdx -> viewModel.onMutashabihatWordTapped(tokIdx) }
+        },
+        onClearWordSelection = remember(viewModel) {
+          { viewModel.clearMutashabihatWordSelection() }
+        },
         onGoToReaderAyah = remember(viewModel) {
           { vk, page -> viewModel.openMutashabihatTargetInReader(vk, page) }
         },
@@ -2336,6 +2360,8 @@ private fun AyahSelectionActionBar(
   isTopChromeVisible: Boolean,
   isBookmarked: Boolean,
   showMutashabihat: Boolean,
+  firstSelectedVerseKey: String?,
+  menuMutashabihatState: MenuMutashabihatState,
   onPlay: () -> Unit,
   onOpenTafsir: () -> Unit,
   onOpenTranslation: () -> Unit,
@@ -2419,10 +2445,18 @@ private fun AyahSelectionActionBar(
         testTag = "selection_action_translation",
       )
       if (showMutashabihat) {
+        val matchingReady = (menuMutashabihatState as? MenuMutashabihatState.Ready)
+          ?.takeIf { it.verseKey == firstSelectedVerseKey }
+        val mutashabihatLabel = if (matchingReady != null) {
+          formatMutashabihatMenuLabel(matchingReady.count)
+        } else {
+          "المتشابهات"
+        }
         SelectionPillAction(
           icon = Icons.Filled.CompareArrows,
-          label = "المتشابهات",
-          contentDescription = "آيات المتشابهات",
+          label = mutashabihatLabel,
+          contentDescription = mutashabihatLabel,
+          isLoading = matchingReady == null,
           onClick = onOpenMutashabihat,
           testTag = "selection_action_mutashabihat",
         )
@@ -2491,6 +2525,7 @@ private fun SelectionPillAction(
   contentDescription: String,
   onClick: () -> Unit,
   testTag: String,
+  isLoading: Boolean = false,
 ) {
   Row(
     verticalAlignment = Alignment.CenterVertically,
@@ -2513,7 +2548,17 @@ private fun SelectionPillAction(
       style = MaterialTheme.typography.labelMedium,
       fontWeight = FontWeight.SemiBold,
       color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
     )
+    if (isLoading) {
+      CircularProgressIndicator(
+        modifier = Modifier
+          .size(13.dp)
+          .testTag("${testTag}_loading"),
+        strokeWidth = 1.6.dp,
+        color = MaterialTheme.colorScheme.primary,
+      )
+    }
   }
 }
 

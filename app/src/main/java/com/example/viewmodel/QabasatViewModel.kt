@@ -19,8 +19,10 @@ import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
 import com.example.data.integrity.AssetHashStatus
 import com.example.data.integrity.VerifiedDiskCache
+import com.example.data.mutashabihat.MenuMutashabihatState
 import com.example.data.mutashabihat.MutashabihatIndex
 import com.example.data.mutashabihat.MutashabihatRepository
+import com.example.data.mutashabihat.MutashabihatResult
 import com.example.data.mutashabihat.MutashabihatUiState
 import com.example.data.pdf.ColorsGuideParser
 import com.example.data.pdf.PdfMushafEntry
@@ -78,10 +80,12 @@ import com.example.ui.components.RenderedMushafPage
 import com.example.update.AppUpdateManager
 import com.example.update.AppUpdateState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -370,6 +374,9 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   // Isolated Mutashabihat state built lazily on first open
   private val _mutashabihatState = MutableStateFlow<MutashabihatUiState>(MutashabihatUiState.Hidden)
   val mutashabihatState: StateFlow<MutashabihatUiState> = _mutashabihatState.asStateFlow()
+
+  private val _menuMutashabihatState = MutableStateFlow<MenuMutashabihatState>(MenuMutashabihatState.Hidden)
+  val menuMutashabihatState: StateFlow<MenuMutashabihatState> = _menuMutashabihatState.asStateFlow()
 
   val tafsirFontSizeSpState: StateFlow<Float> = preferences.stateFlow
     .map { it.tafsirFontSizeSp }
@@ -1417,7 +1424,6 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         val adhanCreditsDeferred = async { AdhanSoundRepository(getApplication()).loadAdhanCredits() }
         val hashes = hashesDeferred.await()
         val credits = creditsDeferred.await() +
-          MutashabihatRepository.creditSourceInfo() +
           tafsirCreditsDeferred.await() +
           adhanCreditsDeferred.await()
         creditsLoaded = true
@@ -2912,6 +2918,59 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private var mutashabihatJob: Job? = null
+  private var menuMutashabihatJob: Job? = null
+
+  fun prepareMenuMutashabihatCount(verseKey: String?) {
+    menuMutashabihatJob?.cancel()
+    if (verseKey.isNullOrBlank()) {
+      _menuMutashabihatState.value = MenuMutashabihatState.Hidden
+      return
+    }
+    val st = _uiState.value
+    if (st.activeMushafIsPdf) {
+      _menuMutashabihatState.value = MenuMutashabihatState.Hidden
+      return
+    }
+    val activeMushafId = MushafRegistry.getByEdition(st.mushafEdition).id
+    if (activeMushafId != "madinah_1421" && activeMushafId != "tajweed_v4") {
+      _menuMutashabihatState.value = MenuMutashabihatState.Hidden
+      return
+    }
+    val coord = MutashabihatIndex.parseVerseKey(verseKey)
+    if (coord == null) {
+      _menuMutashabihatState.value = MenuMutashabihatState.Hidden
+      return
+    }
+
+    val cached = mutashabihatRepository.getCachedIndexOrNull()
+    if (cached != null) {
+      val count = cached.countDefaultMatches(
+        surahId = coord.surahId,
+        ayahNumber = coord.ayahNumber,
+        minWords = MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS,
+      )
+      _menuMutashabihatState.value = MenuMutashabihatState.Ready(verseKey = verseKey, count = count)
+      return
+    }
+
+    _menuMutashabihatState.value = MenuMutashabihatState.Loading(verseKey)
+    menuMutashabihatJob = viewModelScope.launch {
+      mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
+        .onSuccess { index ->
+          val count = withContext(Dispatchers.Default) {
+            index.countDefaultMatches(
+              surahId = coord.surahId,
+              ayahNumber = coord.ayahNumber,
+              minWords = MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS,
+            )
+          }
+          _menuMutashabihatState.value = MenuMutashabihatState.Ready(verseKey = verseKey, count = count)
+        }
+        .onFailure {
+          _menuMutashabihatState.value = MenuMutashabihatState.Ready(verseKey = verseKey, count = 0)
+        }
+    }
+  }
 
   fun openMutashabihatForVerse(verseKey: String) {
     val st = _uiState.value
@@ -2920,51 +2979,128 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     if (activeMushafId != "madinah_1421" && activeMushafId != "tajweed_v4") return
     val coord = MutashabihatIndex.parseVerseKey(verseKey) ?: return
 
-    val cached = mutashabihatRepository.getCachedIndexOrNull()
-    if (cached != null) {
-      _mutashabihatState.value = MutashabihatUiState.Ready(
-        result = cached.query(coord.surahId, coord.ayahNumber),
-        navigationDirection = 0,
-      )
-      return
+    runMutashabihatQuery(
+      surahId = coord.surahId,
+      ayahNumber = coord.ayahNumber,
+      minWords = MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS,
+      selectedWordRange = null,
+      navigationDirection = 0,
+      showLoadingWhenCached = false,
+    )
+  }
+
+  fun navigateMutashabihatTo(surahId: Int, ayahNumber: Int, direction: Int) {
+    val currentMin = (_mutashabihatState.value as? MutashabihatUiState.Ready)
+      ?.result
+      ?.minConsecutiveWords
+      ?: MutashabihatResult.DEFAULT_MIN_CONSECUTIVE_WORDS
+
+    runMutashabihatQuery(
+      surahId = surahId,
+      ayahNumber = ayahNumber,
+      minWords = currentMin,
+      selectedWordRange = null,
+      navigationDirection = direction,
+      showLoadingWhenCached = false,
+    )
+  }
+
+  fun setMutashabihatMinWords(minWords: Int) {
+    val ready = _mutashabihatState.value as? MutashabihatUiState.Ready ?: return
+    val clamped = minWords.coerceIn(2, 5)
+    if (ready.result.minConsecutiveWords == clamped && ready.result.selectedWordRange == null) return
+    runMutashabihatQuery(
+      surahId = ready.result.surahId,
+      ayahNumber = ready.result.ayahNumber,
+      minWords = clamped,
+      selectedWordRange = null,
+      navigationDirection = 0,
+      showLoadingWhenCached = false,
+    )
+  }
+
+  fun onMutashabihatWordTapped(tokenIndex: Int) {
+    val ready = _mutashabihatState.value as? MutashabihatUiState.Ready ?: return
+    val tokens = ready.result.currentWordTokens
+    if (tokenIndex !in tokens.indices) return
+
+    val prevRange = ready.result.selectedWordRange
+    val nextRange: IntRange? = when {
+      prevRange == null -> tokenIndex..tokenIndex
+      prevRange.first == prevRange.last -> {
+        if (tokenIndex == prevRange.first) {
+          null
+        } else {
+          minOf(prevRange.first, tokenIndex)..maxOf(prevRange.first, tokenIndex)
+        }
+      }
+      else -> tokenIndex..tokenIndex
     }
 
+    runMutashabihatQuery(
+      surahId = ready.result.surahId,
+      ayahNumber = ready.result.ayahNumber,
+      minWords = ready.result.minConsecutiveWords,
+      selectedWordRange = nextRange,
+      navigationDirection = 0,
+      showLoadingWhenCached = false,
+    )
+  }
+
+  fun clearMutashabihatWordSelection() {
+    val ready = _mutashabihatState.value as? MutashabihatUiState.Ready ?: return
+    if (ready.result.selectedWordRange == null) return
+    runMutashabihatQuery(
+      surahId = ready.result.surahId,
+      ayahNumber = ready.result.ayahNumber,
+      minWords = ready.result.minConsecutiveWords,
+      selectedWordRange = null,
+      navigationDirection = 0,
+      showLoadingWhenCached = false,
+    )
+  }
+
+  private fun runMutashabihatQuery(
+    surahId: Int,
+    ayahNumber: Int,
+    minWords: Int,
+    selectedWordRange: IntRange?,
+    navigationDirection: Int,
+    showLoadingWhenCached: Boolean,
+  ) {
     mutashabihatJob?.cancel()
-    _mutashabihatState.value = MutashabihatUiState.Loading(coord.surahId, coord.ayahNumber)
+    val cached = mutashabihatRepository.getCachedIndexOrNull()
+    if (cached == null || showLoadingWhenCached) {
+      _mutashabihatState.value = MutashabihatUiState.Loading(surahId, ayahNumber)
+    }
+
     mutashabihatJob = viewModelScope.launch {
-      mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
+      val indexResult = if (cached != null) {
+        Result.success(cached)
+      } else {
+        mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
+      }
+
+      indexResult
         .onSuccess { index ->
+          val queryResult = withContext(Dispatchers.Default) {
+            index.query(
+              surahId = surahId,
+              ayahNumber = ayahNumber,
+              minConsecutiveWords = minWords,
+              selectedWordRange = selectedWordRange,
+            )
+          }
           _mutashabihatState.value = MutashabihatUiState.Ready(
-            result = index.query(coord.surahId, coord.ayahNumber),
-            navigationDirection = 0,
+            result = queryResult,
+            navigationDirection = navigationDirection,
           )
         }
         .onFailure {
           _mutashabihatState.value = MutashabihatUiState.Error(
-            surahId = coord.surahId,
-            ayahNumber = coord.ayahNumber,
+            surahId = surahId,
+            ayahNumber = ayahNumber,
             message = "تعذر تحميل بيانات المتشابهات",
-          )
-        }
-    }
-  }
-
-  fun navigateMutashabihatTo(surahId: Int, ayahNumber: Int, direction: Int) {
-    val cached = mutashabihatRepository.getCachedIndexOrNull()
-    if (cached != null) {
-      _mutashabihatState.value = MutashabihatUiState.Ready(
-        result = cached.query(surahId, ayahNumber),
-        navigationDirection = direction,
-      )
-      return
-    }
-    mutashabihatJob?.cancel()
-    mutashabihatJob = viewModelScope.launch {
-      mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
-        .onSuccess { index ->
-          _mutashabihatState.value = MutashabihatUiState.Ready(
-            result = index.query(surahId, ayahNumber),
-            navigationDirection = direction,
           )
         }
     }
