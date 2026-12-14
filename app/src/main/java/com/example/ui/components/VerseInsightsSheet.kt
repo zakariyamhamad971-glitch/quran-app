@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.audio.RecitationRange
 import com.example.data.quran.DownloadedTafsirEdition
 import com.example.data.quran.SurahMeta
+import com.example.data.quran.TafsirVerifiedArabicOverrides
 import com.example.ui.theme.AmiriFontFamily
 import com.example.viewmodel.VerseInsightsUiState
 
@@ -533,7 +534,7 @@ fun VerseInsightsSheet(
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                               Text(
-                                text = src.nameAr,
+                                text = TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(src.nameAr),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -728,7 +729,7 @@ fun VerseInsightsSheet(
                               verticalAlignment = Alignment.CenterVertically,
                             ) {
                               Text(
-                                text = entry.sourceTitle,
+                                text = TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(entry.sourceTitle),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,

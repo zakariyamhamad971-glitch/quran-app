@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import com.example.data.prayer.AdhanAlarmReceiver
 import com.example.data.prayer.AdhanAlarmScheduler
 import com.example.data.prayer.AdhanNotificationHelper
 import com.example.data.prayer.DailyPrayerTimesRecord
@@ -22,11 +21,23 @@ object AdhkarReminderScheduler {
   private const val REQUEST_CODE_MORNING_BASE = 8200
   private const val REQUEST_CODE_EVENING_BASE = 8220
   private const val REQUEST_CODE_AFTER_PRAYER_BASE = 8240
+  private const val REQUEST_CODE_SLEEP_BASE = 8280
+  const val MAX_DELIVERY_DELAY_MS = 5L * 60L * 1000L
 
   fun morningRequestCode(daySlot: Int): Int = REQUEST_CODE_MORNING_BASE + daySlot
   fun eveningRequestCode(daySlot: Int): Int = REQUEST_CODE_EVENING_BASE + daySlot
+  fun sleepRequestCode(daySlot: Int): Int = REQUEST_CODE_SLEEP_BASE + daySlot
   fun afterPrayerRequestCode(daySlot: Int, prayerType: PrayerType): Int =
     REQUEST_CODE_AFTER_PRAYER_BASE + (daySlot * 8) + prayerType.ordinal
+
+  fun isStaleTrigger(
+    scheduledTriggerMs: Long,
+    nowMs: Long,
+    maxDelayMs: Long = MAX_DELIVERY_DELAY_MS,
+  ): Boolean {
+    if (scheduledTriggerMs <= 0L) return false
+    return (nowMs - scheduledTriggerMs) > maxDelayMs
+  }
 
   fun collectAlarmsForWindow(
     nowMs: Long,
@@ -34,59 +45,89 @@ object AdhkarReminderScheduler {
     state: AdhkarRemindersState,
     records: List<DailyPrayerTimesRecord>,
     catalog: AdhkarCatalog? = null,
+    localTimeZone: TimeZone = TimeZone.getDefault(),
   ): List<ScheduledAdhkarReminder> {
-    if (!state.hasAnyEnabled || records.isEmpty()) return emptyList()
+    if (!state.hasAnyEnabled) return emptyList()
     val horizonEnd = nowMs + windowMs
-    val out = ArrayList<ScheduledAdhkarReminder>(records.size * 7)
+    val out = ArrayList<ScheduledAdhkarReminder>((records.size * 7) + MAX_DAY_SLOTS)
 
     val morningCat = AdhkarReminderCategoryResolver.resolveCategoryId(AdhkarReminderType.MORNING, catalog)
     val eveningCat = AdhkarReminderCategoryResolver.resolveCategoryId(AdhkarReminderType.EVENING, catalog)
+    val sleepCat = AdhkarReminderCategoryResolver.resolveCategoryId(AdhkarReminderType.SLEEP, catalog)
     val afterPrayerCat = AdhkarReminderCategoryResolver.resolveCategoryId(AdhkarReminderType.AFTER_PRAYER, catalog)
 
-    records.take(MAX_DAY_SLOTS).forEachIndexed { slot, record ->
-      if (state.morningEnabled) {
-        val triggerMs = record.fajrEpochMs + state.morningDelayMinutes.coerceIn(0, 180) * 60_000L
-        if (triggerMs > nowMs && triggerMs <= horizonEnd) {
-          out += ScheduledAdhkarReminder(
-            requestCode = morningRequestCode(slot),
-            reminderType = AdhkarReminderType.MORNING,
-            categoryId = morningCat,
-            prayerType = PrayerType.FAJR,
-            dateKey = record.dateKey,
-            triggerEpochMs = triggerMs,
-          )
-        }
-      }
-
-      if (state.eveningEnabled) {
-        val triggerMs = record.asrEpochMs + state.eveningDelayMinutes.coerceIn(0, 180) * 60_000L
-        if (triggerMs > nowMs && triggerMs <= horizonEnd) {
-          out += ScheduledAdhkarReminder(
-            requestCode = eveningRequestCode(slot),
-            reminderType = AdhkarReminderType.EVENING,
-            categoryId = eveningCat,
-            prayerType = PrayerType.ASR,
-            dateKey = record.dateKey,
-            triggerEpochMs = triggerMs,
-          )
-        }
-      }
-
-      if (state.afterPrayerEnabled) {
-        val delayMs = state.afterPrayerDelayMinutes.coerceIn(1, 60) * 60_000L
-        for (prayer in AdhkarRemindersState.FARD_PRAYERS) {
-          if (!state.isPrayerEnabled(prayer)) continue
-          val triggerMs = record.epochFor(prayer) + delayMs
+    if (records.isNotEmpty() && state.hasPrayerBasedEnabled) {
+      records.take(MAX_DAY_SLOTS).forEachIndexed { slot, record ->
+        if (state.morningEnabled) {
+          val triggerMs = record.fajrEpochMs + state.morningDelayMinutes.coerceIn(0, 180) * 60_000L
           if (triggerMs > nowMs && triggerMs <= horizonEnd) {
             out += ScheduledAdhkarReminder(
-              requestCode = afterPrayerRequestCode(slot, prayer),
-              reminderType = AdhkarReminderType.AFTER_PRAYER,
-              categoryId = afterPrayerCat,
-              prayerType = prayer,
+              requestCode = morningRequestCode(slot),
+              reminderType = AdhkarReminderType.MORNING,
+              categoryId = morningCat,
+              prayerType = PrayerType.FAJR,
               dateKey = record.dateKey,
               triggerEpochMs = triggerMs,
             )
           }
+        }
+
+        if (state.eveningEnabled) {
+          val triggerMs = record.asrEpochMs + state.eveningDelayMinutes.coerceIn(0, 180) * 60_000L
+          if (triggerMs > nowMs && triggerMs <= horizonEnd) {
+            out += ScheduledAdhkarReminder(
+              requestCode = eveningRequestCode(slot),
+              reminderType = AdhkarReminderType.EVENING,
+              categoryId = eveningCat,
+              prayerType = PrayerType.ASR,
+              dateKey = record.dateKey,
+              triggerEpochMs = triggerMs,
+            )
+          }
+        }
+
+        if (state.afterPrayerEnabled) {
+          val delayMs = state.afterPrayerDelayMinutes.coerceIn(1, 60) * 60_000L
+          for (prayer in AdhkarRemindersState.FARD_PRAYERS) {
+            if (!state.isPrayerEnabled(prayer)) continue
+            val triggerMs = record.epochFor(prayer) + delayMs
+            if (triggerMs > nowMs && triggerMs <= horizonEnd) {
+              out += ScheduledAdhkarReminder(
+                requestCode = afterPrayerRequestCode(slot, prayer),
+                reminderType = AdhkarReminderType.AFTER_PRAYER,
+                categoryId = afterPrayerCat,
+                prayerType = prayer,
+                dateKey = record.dateKey,
+                triggerEpochMs = triggerMs,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    if (state.sleepEnabled) {
+      val targetHour = state.sleepHour.coerceIn(0, 23)
+      val targetMinute = state.sleepMinute.coerceIn(0, 59)
+      for (dayOffset in 0 until MAX_DAY_SLOTS) {
+        val cal = Calendar.getInstance(localTimeZone).apply {
+          timeInMillis = nowMs
+          add(Calendar.DAY_OF_YEAR, dayOffset)
+          set(Calendar.HOUR_OF_DAY, targetHour)
+          set(Calendar.MINUTE, targetMinute)
+          set(Calendar.SECOND, 0)
+          set(Calendar.MILLISECOND, 0)
+        }
+        val triggerMs = cal.timeInMillis
+        if (triggerMs > nowMs && triggerMs <= horizonEnd) {
+          out += ScheduledAdhkarReminder(
+            requestCode = sleepRequestCode(dayOffset),
+            reminderType = AdhkarReminderType.SLEEP,
+            categoryId = sleepCat,
+            prayerType = null,
+            dateKey = PrayerFormatters.calendarDateKey(cal),
+            triggerEpochMs = triggerMs,
+          )
         }
       }
     }
@@ -102,34 +143,38 @@ object AdhkarReminderScheduler {
   ) {
     runCatching {
       val appCtx = context.applicationContext
-      AdhanNotificationHelper.ensureChannels(appCtx)
+      AdhkarNotificationHelper.ensureChannel(appCtx)
       cancelAll(appCtx)
 
-      val location = persistedPrayer.settings.location
-      if (!remindersState.hasAnyEnabled || location == null) {
+      if (!remindersState.hasAnyEnabled) {
         return
       }
 
       val nowMs = System.currentTimeMillis()
-      val tz = TimeZone.getTimeZone(location.timeZoneId)
-      val settings = persistedPrayer.settings
-      val validCache = persistedPrayer.cachedSchedule?.takeIf { it.cacheKey == settings.cacheKey() }
-      val records = (0 until MAX_DAY_SLOTS).map { dayOffset ->
-        val cal = Calendar.getInstance(tz).apply {
-          timeInMillis = nowMs
-          add(Calendar.DAY_OF_YEAR, dayOffset)
+      val location = persistedPrayer.settings.location
+      val records = if (location != null && remindersState.hasPrayerBasedEnabled) {
+        val tz = TimeZone.getTimeZone(location.timeZoneId)
+        val settings = persistedPrayer.settings
+        val validCache = persistedPrayer.cachedSchedule?.takeIf { it.cacheKey == settings.cacheKey() }
+        (0 until MAX_DAY_SLOTS).map { dayOffset ->
+          val cal = Calendar.getInstance(tz).apply {
+            timeInMillis = nowMs
+            add(Calendar.DAY_OF_YEAR, dayOffset)
+          }
+          val key = PrayerFormatters.calendarDateKey(cal)
+          validCache?.daysByDateKey?.get(key) ?: repository.computeDay(
+            location = location,
+            method = settings.calculationMethod,
+            madhab = settings.asrMadhab,
+            highLatitudeRule = settings.highLatitudeRule,
+            adjustments = settings.adjustments,
+            year = cal.get(Calendar.YEAR),
+            month = cal.get(Calendar.MONTH) + 1,
+            day = cal.get(Calendar.DAY_OF_MONTH),
+          )
         }
-        val key = PrayerFormatters.calendarDateKey(cal)
-        validCache?.daysByDateKey?.get(key) ?: repository.computeDay(
-          location = location,
-          method = settings.calculationMethod,
-          madhab = settings.asrMadhab,
-          highLatitudeRule = settings.highLatitudeRule,
-          adjustments = settings.adjustments,
-          year = cal.get(Calendar.YEAR),
-          month = cal.get(Calendar.MONTH) + 1,
-          day = cal.get(Calendar.DAY_OF_MONTH),
-        )
+      } else {
+        emptyList()
       }
 
       val alarms = collectAlarmsForWindow(
@@ -137,14 +182,16 @@ object AdhkarReminderScheduler {
         windowMs = WINDOW_MS,
         state = remindersState,
         records = records,
+        localTimeZone = TimeZone.getDefault(),
       )
       val am = appCtx.getSystemService(AlarmManager::class.java) ?: return
       for (alarm in alarms) {
-        val intent = Intent(appCtx, AdhanAlarmReceiver::class.java).apply {
-          action = AdhanAlarmReceiver.ACTION_ADHKAR_REMINDER
-          putExtra(AdhanNotificationHelper.EXTRA_ADHKAR_REMINDER_KIND, alarm.reminderType.key)
+        val intent = Intent(appCtx, AdhkarReminderReceiver::class.java).apply {
+          action = AdhkarReminderReceiver.ACTION_ADHKAR_REMINDER
+          putExtra(AdhkarNotificationHelper.EXTRA_ADHKAR_REMINDER_KIND, alarm.reminderType.key)
           putExtra(AdhanNotificationHelper.EXTRA_PRAYER_KEY, alarm.prayerType?.key.orEmpty())
           putExtra(AdhanNotificationHelper.EXTRA_DATE_KEY, alarm.dateKey)
+          putExtra(AdhkarNotificationHelper.EXTRA_TRIGGER_EPOCH_MS, alarm.triggerEpochMs)
         }
         val pi = PendingIntent.getBroadcast(
           appCtx,
@@ -171,14 +218,15 @@ object AdhkarReminderScheduler {
       for (slot in 0 until MAX_DAY_SLOTS) {
         add(morningRequestCode(slot))
         add(eveningRequestCode(slot))
+        add(sleepRequestCode(slot))
         for (prayer in AdhkarRemindersState.FARD_PRAYERS) {
           add(afterPrayerRequestCode(slot, prayer))
         }
       }
     }
     for (rc in allCodes) {
-      val intent = Intent(context, AdhanAlarmReceiver::class.java).apply {
-        action = AdhanAlarmReceiver.ACTION_ADHKAR_REMINDER
+      val intent = Intent(context, AdhkarReminderReceiver::class.java).apply {
+        action = AdhkarReminderReceiver.ACTION_ADHKAR_REMINDER
       }
       val existing = PendingIntent.getBroadcast(
         context,

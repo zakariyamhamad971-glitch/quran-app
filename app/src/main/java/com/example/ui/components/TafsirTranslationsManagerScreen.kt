@@ -1,6 +1,10 @@
 package com.example.ui.components
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -23,11 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -49,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,17 +66,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.quran.DownloadedTafsirEdition
 import com.example.data.quran.TafsirCatalogUiState
 import com.example.data.quran.TafsirDownloadState
 import com.example.data.quran.TafsirEditionInfo
 import com.example.data.quran.TafsirRegistryRepository
+import com.example.data.quran.TafsirVerifiedArabicOverrides
 import com.example.data.storage.StorageCategory
 import com.example.data.storage.StorageSettingsUiState
 import com.example.data.storage.StorageTarget
@@ -94,6 +107,7 @@ fun TafsirTranslationsManagerScreen(
   onUpdateDownloaded: (DownloadedTafsirEdition) -> Unit,
   onDeleteDownloaded: (String) -> Unit,
   onClose: () -> Unit,
+  onPauseDownload: (String) -> Unit = onCancelDownload,
   storageState: StorageSettingsUiState = StorageSettingsUiState(),
   onStartOrResumeDownloadToTarget: ((TafsirEditionInfo, StorageTarget?) -> Unit)? = null,
   onSetTafsirStorageTarget: (StorageTarget?) -> Unit = {},
@@ -104,6 +118,35 @@ fun TafsirTranslationsManagerScreen(
   BackHandler(onBack = onClose)
   LaunchedEffect(Unit) {
     onRefreshStorageHealth()
+  }
+
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var isIgnoringBatteryOpt by remember {
+    mutableStateOf(
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        runCatching {
+          context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(true)
+      } else {
+        true
+      },
+    )
+  }
+  var batteryPromptDismissed by rememberSaveable { mutableStateOf(false) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val obs = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        isIgnoringBatteryOpt = runCatching {
+          context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(true)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(obs)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
   }
 
   var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -134,7 +177,7 @@ fun TafsirTranslationsManagerScreen(
     } else {
       completeOrPartial.filter { item ->
         TafsirRegistryRepository.normalizeSearchText(
-          "${item.nameAr} ${item.authorName} ${item.languageLabelAr} ${item.languageKey} ${item.slug}",
+          "${item.nameAr} ${item.originalName} ${item.authorName} ${item.sourceName} ${item.languageLabelAr} ${item.languageKey} ${item.slug}",
         ).contains(normalizedQuery)
       }
     }
@@ -146,7 +189,7 @@ fun TafsirTranslationsManagerScreen(
       if (existing != null && existing.isComplete) return@filter false
       if (normalizedQuery.isBlank()) return@filter true
       TafsirRegistryRepository.normalizeSearchText(
-        "${item.nameAr} ${item.authorName} ${item.languageLabelAr} ${item.languageKey} ${item.slug}",
+        "${item.nameAr} ${item.originalName} ${item.authorName} ${item.sourceName} ${item.languageLabelAr} ${item.languageKey} ${item.slug}",
       ).contains(normalizedQuery)
     }
 
@@ -289,6 +332,27 @@ fun TafsirTranslationsManagerScreen(
                   onRetryDownload = onRetryLoadCatalog,
                 )
               }
+              BackgroundDownloadsHealthCard(
+                isIgnoringBatteryOptimizations = isIgnoringBatteryOpt,
+                dismissed = batteryPromptDismissed,
+                onRequestIgnoreBatteryOpt = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    runCatching {
+                      context.startActivity(
+                        Intent(
+                          Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                          Uri.parse("package:${context.packageName}"),
+                        ),
+                      )
+                    }.onFailure {
+                      runCatching {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                      }
+                    }
+                  }
+                },
+                onDismissPrompt = { batteryPromptDismissed = true },
+              )
             }
           }
 
@@ -334,6 +398,7 @@ fun TafsirTranslationsManagerScreen(
                 item = dl,
                 transferState = dlState,
                 onUpdate = { onUpdateDownloaded(dl) },
+                onPause = { onPauseDownload(dl.editionId) },
                 onCancel = { onCancelDownload(dl.editionId) },
                 onDelete = { pendingDeleteTarget = dl },
               )
@@ -439,6 +504,7 @@ fun TafsirTranslationsManagerScreen(
                     onStartOrResumeDownloadToTarget?.invoke(edition, selectedTargetOverride)
                       ?: onStartOrResumeDownload(edition)
                   },
+                  onPause = { onPauseDownload(edition.id) },
                   onCancel = { onCancelDownload(edition.id) },
                 )
               }
@@ -508,14 +574,97 @@ fun TafsirTranslationsManagerScreen(
 }
 
 @Composable
+private fun BackgroundDownloadsHealthCard(
+  isIgnoringBatteryOptimizations: Boolean,
+  dismissed: Boolean,
+  onRequestIgnoreBatteryOpt: () -> Unit,
+  onDismissPrompt: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("background_downloads_health_card"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      if (!isIgnoringBatteryOptimizations && !dismissed) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.BatteryChargingFull,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = "قد يقيّد توفير البطارية التحميلات الطويلة في الخلفية؛ يمكنك السماح للعمل دون قيود.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FilledTonalButton(
+            onClick = onRequestIgnoreBatteryOpt,
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize()
+              .testTag("allow_background_battery_button"),
+          ) {
+            Text("السماح بالعمل في الخلفية")
+          }
+          TextButton(
+            onClick = onDismissPrompt,
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Text("لاحقاً")
+          }
+        }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Info,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(16.dp).padding(top = 2.dp),
+        )
+        Text(
+          text = "تستمر التحميلات في الخلفية وبعد إغلاق التطبيق أو إعادة تشغيل الجهاز. ملاحظة: اختيار «إيقاف إجباري» من إعدادات النظام يوقف جميع مهام الخلفية مؤقتاً حتى تفتح التطبيق مرة أخرى.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun DownloadedTafsirCard(
   item: DownloadedTafsirEdition,
   transferState: TafsirDownloadState?,
   onUpdate: () -> Unit,
+  onPause: () -> Unit,
   onCancel: () -> Unit,
   onDelete: () -> Unit,
 ) {
-  val isUpdating = transferState?.isDownloading == true
+  val isUpdating = transferState?.isDownloading == true || transferState?.isPaused == true
   Surface(
     shape = RoundedCornerShape(14.dp),
     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
@@ -545,7 +694,7 @@ private fun DownloadedTafsirCard(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-              text = item.nameAr,
+              text = TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(item.nameAr),
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.onSurface,
@@ -557,7 +706,10 @@ private fun DownloadedTafsirCard(
           val metaParts = listOfNotNull(
             item.type.labelAr,
             item.languageLabelAr,
-            item.authorName.takeIf { it.isNotBlank() && it != item.nameAr },
+            item.authorName.takeIf { it.isNotBlank() && it != item.nameAr && it != item.originalName }
+              ?.let { TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(it) },
+            item.sourceName.takeIf { it.isNotBlank() && it != item.authorName && it != item.nameAr }
+              ?.let { TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(it) },
           )
           Text(
             text = metaParts.joinToString(" • "),
@@ -572,26 +724,62 @@ private fun DownloadedTafsirCard(
         }
       }
 
-      if (isUpdating && transferState != null) {
+      if (isUpdating) {
+        val activeState = transferState!!
         LinearProgressIndicator(
-          progress = { transferState.progressFraction },
+          progress = { activeState.progressFraction },
           modifier = Modifier
             .fillMaxWidth()
             .height(6.dp)
             .clip(RoundedCornerShape(999.dp)),
         )
+        Text(
+          text = when {
+            transferState.isPaused ->
+              "التحديث متوقف مؤقتاً (${toArabicIndicDigitsMgr(transferState.completedSurahs)}/${toArabicIndicDigitsMgr(transferState.totalSurahs)})"
+            transferState.isWaitingForNetwork ->
+              "بانتظار الإنترنت لاستكمال التحديث (${toArabicIndicDigitsMgr(transferState.completedSurahs)}/${toArabicIndicDigitsMgr(transferState.totalSurahs)})"
+            else ->
+              "جاري التحديث (${toArabicIndicDigitsMgr(transferState.completedSurahs)}/${toArabicIndicDigitsMgr(transferState.totalSurahs)}) • ${TafsirRegistryRepository.formatBytesAr(transferState.downloadedBytes)}"
+          },
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Text(
-            text = "جاري التحديث (${toArabicIndicDigitsMgr(transferState.completedSurahs)}/${toArabicIndicDigitsMgr(transferState.totalSurahs)}) • ${TafsirRegistryRepository.formatBytesAr(transferState.downloadedBytes)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          OutlinedButton(onClick = onCancel, modifier = Modifier.minimumInteractiveComponentSize()) {
-            Text("إيقاف")
+          if (transferState.isPaused) {
+            FilledTonalButton(
+              onClick = onUpdate,
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize(),
+            ) {
+              Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("استكمال")
+            }
+          } else {
+            OutlinedButton(
+              onClick = onPause,
+              modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize(),
+            ) {
+              Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("إيقاف مؤقت")
+            }
+          }
+          OutlinedButton(
+            onClick = onCancel,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier
+              .weight(1f)
+              .minimumInteractiveComponentSize(),
+          ) {
+            Text("إلغاء")
           }
         }
       } else {
@@ -634,12 +822,15 @@ private fun AvailableTafsirCard(
   partialDownloaded: DownloadedTafsirEdition?,
   transferState: TafsirDownloadState?,
   onStartOrResume: () -> Unit,
+  onPause: () -> Unit,
   onCancel: () -> Unit,
 ) {
   val isDownloading = transferState?.isDownloading == true
-  val doneSurahs = transferState?.completedSurahs ?: partialDownloaded?.completedSurahs ?: 0
-  val doneBytes = transferState?.downloadedBytes ?: partialDownloaded?.downloadedBytes ?: 0L
-  val hasError = !isDownloading && transferState?.errorMessage != null
+  val isPaused = transferState?.isPaused == true
+  val isWaiting = transferState?.isWaitingForNetwork == true
+  val doneSurahs = maxOf(transferState?.completedSurahs ?: 0, partialDownloaded?.completedSurahs ?: 0)
+  val doneBytes = maxOf(transferState?.downloadedBytes ?: 0L, partialDownloaded?.downloadedBytes ?: 0L)
+  val hasError = !isDownloading && !isPaused && transferState?.errorMessage != null
 
   Surface(
     shape = RoundedCornerShape(14.dp),
@@ -662,7 +853,7 @@ private fun AvailableTafsirCard(
       ) {
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = edition.nameAr,
+            text = TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(edition.nameAr),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
@@ -670,12 +861,14 @@ private fun AvailableTafsirCard(
             overflow = TextOverflow.Ellipsis,
           )
           Spacer(Modifier.height(2.dp))
-          val localizedAuthor = TafsirRegistryRepository.localizeAuthorAr(edition.authorName)
-          val localizedSource = TafsirRegistryRepository.localizeSourceLabelAr(edition.sourceName)
+          val rawAuthor = edition.authorName.trim()
+          val rawSource = edition.sourceName.trim()
           val metaParts = listOfNotNull(
             edition.type.labelAr,
-            localizedAuthor.takeIf { it.isNotBlank() && it != edition.nameAr },
-            localizedSource.takeIf { it.isNotBlank() && it != localizedAuthor },
+            rawAuthor.takeIf { it.isNotBlank() && it != edition.nameAr && it != edition.originalName }
+              ?.let { TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(it) },
+            rawSource.takeIf { it.isNotBlank() && it != rawAuthor && it != edition.nameAr }
+              ?.let { TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(it) },
           )
           if (metaParts.isNotEmpty()) {
             Text(
@@ -687,7 +880,9 @@ private fun AvailableTafsirCard(
             )
           }
           val sizeLabel = when {
+            isWaiting -> "بانتظار الإنترنت — سيستأنف تلقائياً (${toArabicIndicDigitsMgr(doneSurahs)}/${toArabicIndicDigitsMgr(114)})"
             isDownloading -> "${toArabicIndicDigitsMgr(doneSurahs)}/${toArabicIndicDigitsMgr(114)} سورة • ${TafsirRegistryRepository.formatBytesAr(doneBytes)}"
+            isPaused -> "متوقف مؤقتاً: ${toArabicIndicDigitsMgr(doneSurahs)}/${toArabicIndicDigitsMgr(114)} سورة (${TafsirRegistryRepository.formatBytesAr(doneBytes)})"
             doneSurahs > 0 -> "محمّل جزئياً: ${toArabicIndicDigitsMgr(doneSurahs)}/${toArabicIndicDigitsMgr(114)} سورة (${TafsirRegistryRepository.formatBytesAr(doneBytes)})"
             else -> "١١٤ سورة • الحجم الكامل يُحسب أثناء التحميل"
           }
@@ -708,16 +903,56 @@ private fun AvailableTafsirCard(
         Spacer(Modifier.width(10.dp))
 
         if (isDownloading) {
-          OutlinedButton(
-            onClick = onCancel,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("pause_tafsir_${edition.slug}"),
+          Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("إيقاف")
+            OutlinedButton(
+              onClick = onPause,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("pause_tafsir_${edition.slug}"),
+            ) {
+              Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("إيقاف مؤقت")
+            }
+            TextButton(
+              onClick = onCancel,
+              colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("cancel_tafsir_${edition.slug}"),
+            ) {
+              Text("إلغاء")
+            }
+          }
+        } else if (isPaused) {
+          Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            FilledTonalButton(
+              onClick = onStartOrResume,
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("resume_tafsir_${edition.slug}"),
+            ) {
+              Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("استكمال")
+            }
+            TextButton(
+              onClick = onCancel,
+              colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("cancel_tafsir_${edition.slug}"),
+            ) {
+              Text("إلغاء")
+            }
           }
         } else {
           FilledTonalButton(
@@ -738,7 +973,7 @@ private fun AvailableTafsirCard(
         }
       }
 
-      if (isDownloading || doneSurahs > 0) {
+      if (isDownloading || isPaused || doneSurahs > 0) {
         val frac = (doneSurahs.toFloat() / 114f).coerceIn(0f, 1f)
         LinearProgressIndicator(
           progress = { frac },

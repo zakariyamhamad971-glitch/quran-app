@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -86,6 +87,7 @@ import com.example.data.adhkar.AdhkarGroup
 import com.example.data.adhkar.AdhkarPeriod
 import com.example.data.adhkar.CategoryProgressSummary
 import com.example.data.prayer.DailyPrayerTimesRecord
+import com.example.ui.icons.QabasatIcons
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.QabasatNightGold
 import com.example.viewmodel.AdhkarUiState
@@ -115,6 +117,7 @@ fun AdhkarHomeScreen(
   onRenameUserCategory: (categoryId: String, newTitle: String) -> Unit,
   onDeleteUserCategory: (AdhkarCategory) -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenTasbih: (() -> Unit)? = null,
 ) {
   var manualPeriodOverride by rememberSaveable { mutableStateOf<AdhkarPeriod?>(null) }
 
@@ -205,6 +208,7 @@ fun AdhkarHomeScreen(
                 onOpenCategory = onOpenCategory,
                 onOpenFavorites = { navState.openFavorites() },
                 onOpenUserAdhkar = { navState.openUserAdhkar() },
+                onOpenTasbih = onOpenTasbih,
               )
             }
 
@@ -350,6 +354,16 @@ private fun AdhkarHubTopBar(
             tint = MaterialTheme.colorScheme.primary,
           )
         }
+      } else {
+        Icon(
+          imageVector = QabasatIcons.DuaHandsFilled,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier
+            .size(26.dp)
+            .testTag("adhkar_header_icon"),
+        )
+        Spacer(Modifier.width(8.dp))
       }
       Text(
         text = title,
@@ -467,6 +481,7 @@ private fun AdhkarGroupsHubContent(
   onOpenCategory: (categoryId: String, initialItemId: String?) -> Unit,
   onOpenFavorites: () -> Unit,
   onOpenUserAdhkar: () -> Unit,
+  onOpenTasbih: (() -> Unit)? = null,
 ) {
   val catalog = uiState.catalog
   val effectivePeriod = manualPeriodOverride ?: autoPeriod
@@ -528,6 +543,70 @@ private fun AdhkarGroupsHubContent(
               modifier = Modifier
                 .weight(1f)
                 .testTag("adhkar_pinned_evening_card"),
+            )
+          }
+        }
+      }
+    }
+
+    if (onOpenTasbih != null && uiState.searchQuery.isBlank()) {
+      item(key = "tasbih_shortcut_card") {
+        Surface(
+          onClick = onOpenTasbih,
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("adhkar_tasbih_entry"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                modifier = Modifier.size(40.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.RadioButtonChecked,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+              }
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text = "المسبحة الإلكترونية",
+                  style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = AmiriFontFamily,
+                    fontWeight = FontWeight.Bold,
+                  ),
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text = "عداد تسبيح بالأهداف والأذكار والإحصائيات",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+              contentDescription = "فتح المسبحة",
+              tint = MaterialTheme.colorScheme.primary,
             )
           }
         }

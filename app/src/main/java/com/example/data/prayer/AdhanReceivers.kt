@@ -105,37 +105,6 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
               )
             }
           }
-        } else if (action == ACTION_ADHKAR_REMINDER) {
-          val kind = com.example.data.adhkar.AdhkarReminderType.fromKey(
-            intent.getStringExtra(AdhanNotificationHelper.EXTRA_ADHKAR_REMINDER_KIND),
-          )
-          val prayerType = PrayerType.entries.firstOrNull {
-            it.key == intent.getStringExtra(AdhanNotificationHelper.EXTRA_PRAYER_KEY)
-          }
-          val remindersState = com.example.data.adhkar.AdhkarReminderPreferences(appCtx).readOnce()
-          val shouldFire = when (kind) {
-            com.example.data.adhkar.AdhkarReminderType.MORNING -> remindersState.morningEnabled
-            com.example.data.adhkar.AdhkarReminderType.EVENING -> remindersState.eveningEnabled
-            com.example.data.adhkar.AdhkarReminderType.AFTER_PRAYER ->
-              remindersState.afterPrayerEnabled &&
-                (prayerType == null || remindersState.isPrayerEnabled(prayerType))
-            null -> false
-          }
-          if (shouldFire && kind != null) {
-            val cachedCatalog = runCatching {
-              com.example.data.adhkar.AdhkarRepository(appCtx).readCachedCatalog()
-            }.getOrNull()
-            val categoryId = com.example.data.adhkar.AdhkarReminderCategoryResolver.resolveCategoryId(
-              type = kind,
-              catalog = cachedCatalog,
-            )
-            AdhanNotificationHelper.showAdhkarReminderNotification(
-              context = appCtx,
-              reminderType = kind,
-              categoryId = categoryId,
-              prayerType = prayerType,
-            )
-          }
         }
 
         // Refresh persistent countdown notification + top-up next 48h alarms
@@ -156,7 +125,6 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
     const val ACTION_IQAMA_ALARM = "com.example.data.prayer.ACTION_IQAMA_ALARM"
     const val ACTION_REFRESH_COUNTDOWN = "com.example.data.prayer.ACTION_REFRESH_COUNTDOWN"
     const val ACTION_KHATMA_REMINDER = "com.example.data.khatma.ACTION_KHATMA_REMINDER"
-    const val ACTION_ADHKAR_REMINDER = "com.example.data.adhkar.ACTION_ADHKAR_REMINDER"
   }
 }
 

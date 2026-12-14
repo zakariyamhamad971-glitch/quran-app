@@ -1,5 +1,6 @@
 package com.example.ui.navigation
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -9,21 +10,22 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Today
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mosque
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Today
+import com.example.ui.icons.QabasatIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -35,6 +37,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -87,8 +90,8 @@ enum class AppSection(
     route = "adhkar",
     labelAr = "الأذكار",
     testTag = "nav_tab_adhkar",
-    selectedIcon = Icons.Filled.AutoAwesome,
-    unselectedIcon = Icons.Outlined.AutoAwesome,
+    selectedIcon = QabasatIcons.DuaHandsFilled,
+    unselectedIcon = QabasatIcons.DuaHandsOutlined,
   ),
   ALARMS(
     route = "alarms",
@@ -210,40 +213,48 @@ fun QabasatSideNavigationRail(
         .testTag("qabasat_side_nav_rail"),
       containerColor = containerColor,
     ) {
-      Spacer(Modifier.height(12.dp))
-      AppSection.entries.forEach { section ->
-        val selected = section == selectedSection
-        NavigationRailItem(
-          selected = selected,
-          onClick = { onSelectSection(section) },
-          icon = {
-            Icon(
-              imageVector = if (selected) section.selectedIcon else section.unselectedIcon,
-              contentDescription = section.labelAr,
-            )
-          },
-          label = {
-            Text(
-              text = section.labelAr,
-              style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-              ),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          },
-          alwaysShowLabel = true,
-          colors = NavigationRailItemDefaults.colors(
-            selectedIconColor = activeContent,
-            selectedTextColor = activeContent,
-            indicatorColor = indicatorColor,
-            unselectedIconColor = inactiveContent,
-            unselectedTextColor = inactiveContent,
-          ),
-          modifier = Modifier
-            .padding(vertical = 4.dp)
-            .testTag(section.testTag),
-        )
+      Column(
+        modifier = Modifier
+          .fillMaxHeight()
+          .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Spacer(Modifier.height(10.dp))
+        AppSection.entries.forEach { section ->
+          val selected = section == selectedSection
+          NavigationRailItem(
+            selected = selected,
+            onClick = { onSelectSection(section) },
+            icon = {
+              Icon(
+                imageVector = if (selected) section.selectedIcon else section.unselectedIcon,
+                contentDescription = section.labelAr,
+              )
+            },
+            label = {
+              Text(
+                text = section.labelAr,
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            alwaysShowLabel = true,
+            colors = NavigationRailItemDefaults.colors(
+              selectedIconColor = activeContent,
+              selectedTextColor = activeContent,
+              indicatorColor = indicatorColor,
+              unselectedIconColor = inactiveContent,
+              unselectedTextColor = inactiveContent,
+            ),
+            modifier = Modifier
+              .padding(vertical = 2.dp)
+              .testTag(section.testTag),
+          )
+        }
+        Spacer(Modifier.height(10.dp))
       }
     }
   }

@@ -1,12 +1,19 @@
 package com.example.data.quran
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.work.WorkManager
+import com.example.data.downloads.DownloadNotificationHelper
+import com.example.data.downloads.MushafContentDownloadStore
+import com.example.data.downloads.MushafContentDownloadWorker
+import com.example.data.downloads.MushafQueueKind
 import com.example.data.integrity.VerifiedDiskCache
 import com.example.data.storage.InsufficientStorageSpaceException
 import com.example.data.storage.StorageCategory
 import com.example.data.storage.StorageLocationManager
 import com.example.data.storage.StorageTarget
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,10 +56,43 @@ class MushafDownloadManager(
   private val fontManager: PageFontManager,
   private val scope: CoroutineScope,
   private val storageManager: StorageLocationManager? = null,
+  private val appContext: Context? = null,
 ) {
   private val activeJobs = mutableMapOf<String, Job>()
-  private val _states = MutableStateFlow<Map<String, MushafDownloadState>>(emptyMap())
+  private val pendingCallbacks = ConcurrentHashMap<String, suspend () -> Unit>()
+  private val persistentStore = appContext?.let { MushafContentDownloadStore.getInstance(it) }
+  private val _states = MutableStateFlow<Map<String, MushafDownloadState>>(
+    persistentStore?.textTransferStates?.value.orEmpty(),
+  )
   val states: StateFlow<Map<String, MushafDownloadState>> = _states.asStateFlow()
+
+  init {
+    persistentStore?.let { store ->
+      scope.launch {
+        store.textTransferStates.collect { bgMap ->
+          _states.update { cur ->
+            val completedOrLocal = cur.filterValues { it.isCompleted || it.isScanningCache }
+            completedOrLocal + bgMap
+          }
+        }
+      }
+      scope.launch {
+        store.completedIds.collect { (kind, id) ->
+          if (kind == MushafQueueKind.TEXT_MUSHAF) {
+            updateState(id) { st ->
+              st.copy(
+                isDownloading = false,
+                isScanningCache = false,
+                isCompleted = true,
+                errorMessage = null,
+              )
+            }
+            pendingCallbacks.remove(id)?.invoke()
+          }
+        }
+      }
+    }
+  }
 
   fun getState(mushafId: String): MushafDownloadState =
     _states.value[mushafId] ?: MushafDownloadState(mushafId = mushafId)
@@ -61,6 +101,15 @@ class MushafDownloadManager(
     item: MushafItem,
     onSuccess: suspend () -> Unit,
   ) {
+    val ctx = appContext
+    val store = persistentStore
+    if (ctx != null && store != null) {
+      pendingCallbacks[item.id] = onSuccess
+      store.enqueueText(item.id, item.title)
+      MushafContentDownloadWorker.enqueue(ctx)
+      return
+    }
+
     val id = item.id
     if (activeJobs[id]?.isActive == true) return
 
@@ -221,7 +270,76 @@ class MushafDownloadManager(
     }
   }
 
+  internal suspend fun executeDownloadSync(
+    item: MushafItem,
+    isStillRunnable: () -> Boolean = { true },
+    onProgress: (completedFiles: Int, totalFiles: Int) -> Unit = { _, _ -> },
+  ) {
+    val needsTajweedFallback = if (item.edition == MushafEdition.TAJWEED_V4) {
+      fontManager.resolveTajweedRenderPath(allowNetworkFetch = true) != TajweedRenderPath.QCF_V4_COLR
+    } else {
+      false
+    }
+    val tasks = buildTasksForEdition(item.edition, needsTajweedFallback)
+    val total = tasks.size
+
+    val (initialCompleted, pending) = withContext(Dispatchers.IO) {
+      val list = ArrayList<SetupTask>(total)
+      var done = 0
+      for (task in tasks) {
+        if (diskCache.getVerifiedFile(task.relativePath) != null) {
+          done++
+        } else {
+          list += task
+        }
+      }
+      done to list
+    }
+
+    onProgress(initialCompleted, total)
+    if (pending.isEmpty()) return
+
+    if (storageManager != null) {
+      val approxMb = if (item.edition == MushafEdition.TAJWEED_V4) 85L else 70L
+      val estimatedBytes = ((approxMb * 1024L * 1024L) * pending.size / total.coerceAtLeast(1))
+        .coerceAtLeast(8L * 1024L * 1024L)
+      storageManager.ensureFreeSpace(
+        target = StorageTarget.INTERNAL_DEFAULT,
+        category = StorageCategory.PDF_MUSHAFS,
+        requiredBytes = estimatedBytes,
+      ).getOrThrow()
+    }
+
+    val completedCounter = AtomicInteger(initialCompleted)
+    val emitMutex = Mutex()
+    var lastEmitTimeMs = 0L
+
+    downloadBatch(
+      edition = item.edition,
+      tasks = pending,
+      onTaskDone = {
+        if (!isStillRunnable()) throw CancellationException("Paused or canceled")
+        val c = completedCounter.incrementAndGet().coerceAtMost(total)
+        emitMutex.withLock {
+          val now = System.currentTimeMillis()
+          if (now - lastEmitTimeMs >= 120L || c >= total) {
+            lastEmitTimeMs = now
+            onProgress(c, total)
+          }
+        }
+      },
+    )
+    onProgress(total, total)
+  }
+
   fun cancelDownload(mushafId: String) {
+    persistentStore?.cancel(mushafId)
+    pendingCallbacks.remove(mushafId)
+    val ctx = appContext
+    if (ctx != null && persistentStore?.hasRunnableTasks() == false) {
+      runCatching { WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(MushafContentDownloadWorker.UNIQUE_WORK_NAME) }
+      DownloadNotificationHelper.cancelMushafNotification(ctx)
+    }
     activeJobs[mushafId]?.cancel()
     activeJobs.remove(mushafId)
     _states.update { current ->
@@ -231,6 +349,8 @@ class MushafDownloadManager(
   }
 
   fun resetState(mushafId: String) {
+    persistentStore?.cancel(mushafId)
+    pendingCallbacks.remove(mushafId)
     activeJobs[mushafId]?.cancel()
     activeJobs.remove(mushafId)
     _states.update { current -> current - mushafId }

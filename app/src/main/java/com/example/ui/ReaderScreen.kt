@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Brightness4
 import androidx.compose.material.icons.filled.Brightness7
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Info
@@ -156,6 +157,7 @@ import com.example.ui.components.InsightsSourceFilter
 import com.example.data.adhkar.AdhkarReminderCategoryResolver
 import com.example.data.adhkar.AdhkarReminderType
 import com.example.data.bookmarks.BookmarkColorTag
+import com.example.data.mutashabihat.MutashabihatUiState
 import com.example.ui.components.AdhkarRemindersScreen
 import com.example.ui.components.BookmarkNoteEditorDialog
 import com.example.ui.components.BookmarksNotesScreen
@@ -164,6 +166,7 @@ import com.example.ui.components.MuadhinPickerSheet
 import com.example.ui.components.MushafPageFrame
 import com.example.ui.components.MushafSelectorScreen
 import com.example.ui.components.MushafsManagerScreen
+import com.example.ui.components.MutashabihatScreen
 import com.example.ui.components.OtherRiwayaChooserSheet
 import com.example.ui.components.PageSelectionRootRect
 import com.example.ui.components.PlaybackControlSheet
@@ -292,6 +295,8 @@ private fun ReaderScreenContent(
   val selectedVerseKeysState: State<Set<String>> = viewModel.selectedVerseKeysFlow.collectAsStateWithLifecycle()
   val insightsState by viewModel.verseInsightsState.collectAsStateWithLifecycle()
   val isInsightsOpen = insightsState !is VerseInsightsUiState.Hidden
+  val mutashabihatState by viewModel.mutashabihatState.collectAsStateWithLifecycle()
+  val isMutashabihatOpen = mutashabihatState !is MutashabihatUiState.Hidden
   val activePlayingVerseKeyProvider = remember(activeVerseState, uiState.activeMushafHasPageToAyahMapping) {
     if (uiState.activeMushafHasPageToAyahMapping) {
       { activeVerseState.value }
@@ -762,7 +767,7 @@ private fun ReaderScreenContent(
     }
   }
 
-  BackHandler(enabled = !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen) {
+  BackHandler(enabled = !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !isMutashabihatOpen) {
     when {
       isInsightsOpen -> viewModel.dismissVerseInsights()
       selectedVerseKeys.isNotEmpty() -> viewModel.clearVerseSelection()
@@ -1314,6 +1319,7 @@ private fun ReaderScreenContent(
                   onRenameUserCategory = adhkarViewModel::renameUserCategory,
                   onDeleteUserCategory = adhkarViewModel::deleteUserCategory,
                   onOpenSettings = { showAdhkarSettingsSheet = true },
+                  onOpenTasbih = { isTasbihOpen = true },
                 )
               }
               else -> {
@@ -1401,6 +1407,7 @@ private fun ReaderScreenContent(
                   onRenameUserCategory = adhkarViewModel::renameUserCategory,
                   onDeleteUserCategory = adhkarViewModel::deleteUserCategory,
                   onOpenSettings = { showAdhkarSettingsSheet = true },
+                  onOpenTasbih = { isTasbihOpen = true },
                 )
               }
               else -> {
@@ -1644,6 +1651,9 @@ private fun ReaderScreenContent(
         onMorningDelayChange = adhkarRemindersViewModel::setMorningDelayMinutes,
         onEveningEnabledChange = adhkarRemindersViewModel::setEveningEnabled,
         onEveningDelayChange = adhkarRemindersViewModel::setEveningDelayMinutes,
+        onSleepEnabledChange = adhkarRemindersViewModel::setSleepEnabled,
+        onSleepTimeChange = adhkarRemindersViewModel::setSleepTime,
+        onDismissPermissionPrompt = adhkarRemindersViewModel::dismissPermissionPrompt,
       )
     }
 
@@ -2084,14 +2094,16 @@ private fun ReaderScreenContent(
       )
     }
 
-    if (selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !uiState.activeMushafIsPdf) {
+    if (selectedVerseKeys.isNotEmpty() && !isInsightsOpen && !isMutashabihatOpen && !isIndexOpen && !isHomeOpen && !isYourDayOpen && !isQiblaOpen && !isAdhkarOpen && !isKhatmaOpen && !isAdhkarRemindersOpen && !isBookmarksNotesOpen && !isTasbihOpen && !uiState.activeMushafIsPdf) {
       val allSelectedBookmarked = selectedVerseKeys.all { ayahBookmarkKeySet.contains(it) }
+      val isMutashabihatEnabledMushaf = activeMushafIdResolved == "madinah_1421" || activeMushafIdResolved == "tajweed_v4"
       AyahSelectionActionBar(
         selectionRect = activeSelectionRectLocal,
         rootWidthPx = rootWidthPx,
         rootHeightPx = rootHeightPx,
         isTopChromeVisible = isChromeVisible,
         isBookmarked = allSelectedBookmarked,
+        showMutashabihat = isMutashabihatEnabledMushaf,
         onPlay = {
           viewModel.playFromSelectedAyahs()
           isCompactPlayerDocked = true
@@ -2194,6 +2206,10 @@ private fun ReaderScreenContent(
             existingColor = existing?.colorTag ?: BookmarkColorTag.GOLD,
           )
         },
+        onOpenMutashabihat = {
+          val firstKey = selectedVerseKeys.firstOrNull() ?: return@AyahSelectionActionBar
+          viewModel.openMutashabihatForVerse(firstKey)
+        },
         onClose = { viewModel.clearVerseSelection() },
       )
     }
@@ -2291,6 +2307,23 @@ private fun ReaderScreenContent(
       )
     }
 
+    AnimatedVisibility(
+      visible = isMutashabihatOpen,
+      enter = qabasatPageEnterTransition(reduceAnimations),
+      exit = qabasatPageExitTransition(reduceAnimations),
+    ) {
+      MutashabihatScreen(
+        uiState = mutashabihatState,
+        onBack = remember(viewModel) { { viewModel.dismissMutashabihat() } },
+        onNavigateToAyah = remember(viewModel) {
+          { sId, aNum, dir -> viewModel.navigateMutashabihatTo(sId, aNum, dir) }
+        },
+        onGoToReaderAyah = remember(viewModel) {
+          { vk, page -> viewModel.openMutashabihatTargetInReader(vk, page) }
+        },
+      )
+    }
+
     AppUpdateDialogHost(viewModel = viewModel)
   }
 }
@@ -2302,6 +2335,7 @@ private fun AyahSelectionActionBar(
   rootHeightPx: Float,
   isTopChromeVisible: Boolean,
   isBookmarked: Boolean,
+  showMutashabihat: Boolean,
   onPlay: () -> Unit,
   onOpenTafsir: () -> Unit,
   onOpenTranslation: () -> Unit,
@@ -2309,6 +2343,7 @@ private fun AyahSelectionActionBar(
   onShare: () -> Unit,
   onBookmark: () -> Unit,
   onAddNote: () -> Unit,
+  onOpenMutashabihat: () -> Unit,
   onClose: () -> Unit,
 ) {
   val density = LocalDensity.current
@@ -2383,6 +2418,15 @@ private fun AyahSelectionActionBar(
         onClick = onOpenTranslation,
         testTag = "selection_action_translation",
       )
+      if (showMutashabihat) {
+        SelectionPillAction(
+          icon = Icons.Filled.CompareArrows,
+          label = "المتشابهات",
+          contentDescription = "آيات المتشابهات",
+          onClick = onOpenMutashabihat,
+          testTag = "selection_action_mutashabihat",
+        )
+      }
       SelectionPillAction(
         icon = Icons.Filled.ContentCopy,
         label = "نسخ",
@@ -2783,6 +2827,7 @@ private fun ReaderTafsirManagerHost(
     downloadStates = downloadStates,
     onRetryLoadCatalog = { viewModel.ensureTafsirCatalogLoaded(forceRefresh = true) },
     onStartOrResumeDownload = { edition -> viewModel.startOrResumeTafsirDownload(edition) },
+    onPauseDownload = { editionId -> viewModel.pauseTafsirDownload(editionId) },
     onCancelDownload = { editionId -> viewModel.cancelTafsirDownload(editionId) },
     onUpdateDownloaded = { dl -> viewModel.updateDownloadedTafsir(dl) },
     onDeleteDownloaded = { editionId -> viewModel.deleteDownloadedTafsir(editionId) },

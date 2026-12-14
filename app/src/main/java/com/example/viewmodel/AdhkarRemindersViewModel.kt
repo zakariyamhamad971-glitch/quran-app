@@ -29,6 +29,7 @@ data class AdhkarRemindersUiState(
   val locationName: String? = null,
   val morningPreviewTimeAr: String? = null,
   val eveningPreviewTimeAr: String? = null,
+  val sleepPreviewTimeAr: String = "١٠:٠٠ م",
 )
 
 class AdhkarRemindersViewModel @JvmOverloads constructor(
@@ -75,6 +76,16 @@ class AdhkarRemindersViewModel @JvmOverloads constructor(
       )
     }
 
+    val localTz = TimeZone.getDefault()
+    val sleepCal = Calendar.getInstance(localTz).apply {
+      timeInMillis = nowMs
+      set(Calendar.HOUR_OF_DAY, reminders.sleepHour.coerceIn(0, 23))
+      set(Calendar.MINUTE, reminders.sleepMinute.coerceIn(0, 59))
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }
+    val sleepTime = PrayerFormatters.formatTime12hArabic(sleepCal.timeInMillis, localTz.id)
+
     AdhkarRemindersUiState(
       isLoaded = true,
       reminders = reminders,
@@ -82,6 +93,7 @@ class AdhkarRemindersViewModel @JvmOverloads constructor(
       locationName = location?.cityOnlyOrNull(),
       morningPreviewTimeAr = morningTime,
       eveningPreviewTimeAr = eveningTime,
+      sleepPreviewTimeAr = sleepTime,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -121,6 +133,27 @@ class AdhkarRemindersViewModel @JvmOverloads constructor(
 
   fun setEveningDelayMinutes(minutes: Int) {
     updateAndSync { it.copy(eveningDelayMinutes = minutes.coerceIn(0, 180)) }
+  }
+
+  fun setSleepEnabled(enabled: Boolean) {
+    updateAndSync { it.copy(sleepEnabled = enabled) }
+  }
+
+  fun setSleepTime(hour: Int, minute: Int) {
+    updateAndSync {
+      it.copy(
+        sleepHour = hour.coerceIn(0, 23),
+        sleepMinute = minute.coerceIn(0, 59),
+      )
+    }
+  }
+
+  fun dismissPermissionPrompt() {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        reminderPrefs.updateState { it.copy(permissionPromptDismissed = true) }
+      }
+    }
   }
 
   private val syncMutex = kotlinx.coroutines.sync.Mutex()

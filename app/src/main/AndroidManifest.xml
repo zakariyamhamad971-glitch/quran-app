@@ -92,7 +92,15 @@
             android:exported="false" />
 
         <receiver
+            android:name=".data.adhkar.AdhkarReminderReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".data.prayer.AdhanNotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".data.downloads.DownloadControlReceiver"
             android:exported="false" />
 
         <receiver

@@ -153,6 +153,13 @@ class AudioDownloadManager internal constructor(
     const val MAX_PARALLEL_DOWNLOADS = 2
     private val BACKOFF_DELAYS_MS = longArrayOf(1_000L, 2_500L, 5_000L)
 
+    fun hasPersistedRunnableQueue(context: Context): Boolean {
+      val audioRoot = AudioCacheManager.getInstance(context.applicationContext).getAudioRootDir()
+      val qFile = File(audioRoot, "download_queue.json")
+      val pauseFlag = File(audioRoot, "download_paused.flag")
+      return qFile.exists() && qFile.length() > 2L && !pauseFlag.exists()
+    }
+
     @Volatile
     private var instance: AudioDownloadManager? = null
 
@@ -176,6 +183,9 @@ class AudioDownloadManager internal constructor(
   }
 
   private val queueFile = File(cacheManager.getAudioRootDir(), "download_queue.json")
+  private val pauseFlagFile = File(cacheManager.getAudioRootDir(), "download_paused.flag")
+  @Volatile
+  private var userPausedAll = pauseFlagFile.exists()
   private val stateMutex = Mutex()
   private val pendingQueue = LinkedHashMap<String, AudioDownloadQueueItem>()
   private val activeJobs = HashMap<String, Job>()
@@ -206,13 +216,17 @@ class AudioDownloadManager internal constructor(
 
   private suspend fun restorePersistedQueue() {
     val restored = loadPersistedQueue()
-    if (restored.isEmpty()) return
+    if (restored.isEmpty()) {
+      pauseFlagFile.delete()
+      userPausedAll = false
+      return
+    }
     stateMutex.withLock {
       for (item in restored) {
         if (!cacheManager.isSurahCachedQuick(item.reciterKey, item.surahId) && !pendingQueue.containsKey(item.key)) {
           pendingQueue[item.key] = item
           runTotalCount++
-          val initialStatus = if (networkMonitor.currentOnline()) {
+          val initialStatus = if (networkMonitor.currentOnline() && !userPausedAll) {
             SurahDownloadStatus.QUEUED
           } else {
             SurahDownloadStatus.PAUSED_OFFLINE
@@ -225,7 +239,8 @@ class AudioDownloadManager internal constructor(
       persistQueueLocked()
       publishSummaryLocked()
     }
-    if (networkMonitor.currentOnline() && restored.isNotEmpty()) {
+    if (networkMonitor.currentOnline() && !userPausedAll && restored.isNotEmpty()) {
+      runCatching { onStartForegroundService(appContext) }
       dispatchIfPossible()
     }
   }
@@ -331,6 +346,8 @@ class AudioDownloadManager internal constructor(
     clearLowStorage: Boolean,
   ) {
     if (items.isEmpty()) return
+    userPausedAll = false
+    runCatching { pauseFlagFile.delete() }
     val online = networkMonitor.currentOnline()
     var shouldStartService = false
 
@@ -371,6 +388,8 @@ class AudioDownloadManager internal constructor(
     if (shouldStartService) {
       runCatching { onStartForegroundService(appContext) }
       dispatchIfPossible()
+    } else if (pendingQueue.isNotEmpty()) {
+      runCatching { com.example.data.downloads.AudioQueueResumeWorker.enqueue(appContext) }
     }
   }
 
@@ -426,7 +445,69 @@ class AudioDownloadManager internal constructor(
     }
   }
 
+  fun pauseAll() {
+    userPausedAll = true
+    runCatching {
+      pauseFlagFile.parentFile?.mkdirs()
+      pauseFlagFile.writeText("1")
+    }
+    scope.launch {
+      stateMutex.withLock {
+        val pausedItems = ArrayList<AudioDownloadQueueItem>()
+        activeItems.values.forEach { pausedItems += it }
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        activeItems.clear()
+        if (pausedItems.isNotEmpty() || pendingQueue.isNotEmpty()) {
+          val reordered = LinkedHashMap<String, AudioDownloadQueueItem>(pausedItems.size + pendingQueue.size)
+          pausedItems.forEach { reordered[it.key] = it }
+          pendingQueue.forEach { (k, v) -> reordered.putIfAbsent(k, v) }
+          pendingQueue.clear()
+          pendingQueue.putAll(reordered)
+        }
+        _transferStates.update { current ->
+          val next = current.toMutableMap()
+          for (item in pendingQueue.values) {
+            val prev = next[item.key]
+            next[item.key] = SurahTransferState(
+              reciterKey = item.reciterKey,
+              surahId = item.surahId,
+              status = SurahDownloadStatus.PAUSED_OFFLINE,
+              progress = prev?.progress ?: 0f,
+            )
+          }
+          next
+        }
+        persistQueueLocked()
+        publishSummaryLocked()
+      }
+    }
+  }
+
+  fun resumePaused() {
+    userPausedAll = false
+    runCatching { pauseFlagFile.delete() }
+    scope.launch {
+      handleConnectivityChanged(networkMonitor.currentOnline())
+    }
+  }
+
+  suspend fun awaitQueueDrain(isStoppedCheck: () -> Boolean): Boolean {
+    while (!isStoppedCheck() && !userPausedAll) {
+      val stillHasWork = stateMutex.withLock {
+        hasAnyWorkLocked()
+      }
+      if (!stillHasWork) return true
+      if (!networkMonitor.currentOnline()) return false
+      dispatchIfPossible()
+      delay(400L)
+    }
+    return userPausedAll || stateMutex.withLock { !hasAnyWorkLocked() }
+  }
+
   fun cancelAll() {
+    userPausedAll = false
+    runCatching { pauseFlagFile.delete() }
     scope.launch {
       val itemsToClean = mutableListOf<Pair<String, Int>>()
       stateMutex.withLock {
@@ -556,7 +637,7 @@ class AudioDownloadManager internal constructor(
           true
         }
       }
-      if (hasPending) {
+      if (hasPending && !userPausedAll) {
         runCatching { onStartForegroundService(appContext) }
         dispatchIfPossible()
       }
@@ -564,6 +645,7 @@ class AudioDownloadManager internal constructor(
   }
 
   private suspend fun dispatchIfPossible() {
+    if (userPausedAll) return
     if (!networkMonitor.currentOnline()) {
       handleConnectivityChanged(false)
       return
@@ -571,7 +653,7 @@ class AudioDownloadManager internal constructor(
 
     val toLaunch = mutableListOf<AudioDownloadQueueItem>()
     stateMutex.withLock {
-      if (!networkMonitor.currentOnline()) return@withLock
+      if (userPausedAll || !networkMonitor.currentOnline()) return@withLock
       while (activeItems.size < MAX_PARALLEL_DOWNLOADS && pendingQueue.isNotEmpty()) {
         val nextKey = pendingQueue.keys.first()
         val item = pendingQueue.remove(nextKey) ?: continue

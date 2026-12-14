@@ -20,6 +20,12 @@ class QabasatApplication : Application() {
     installUncaughtExceptionHandler()
     StartupStabilityManager.setStage(this, StartupStabilityManager.STAGE_APPLICATION)
     super.onCreate()
+    val appCtx = applicationContext
+    Thread {
+      runCatching {
+        com.example.data.downloads.PersistentDownloadsBootScheduler.reschedulePendingDownloads(appCtx)
+      }
+    }.start()
   }
 
   private fun installUncaughtExceptionHandler() {

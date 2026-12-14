@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
@@ -42,6 +41,7 @@ import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.WbSunny
+import com.example.ui.icons.QabasatIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -180,6 +180,12 @@ fun YourDayScreen(
               ?: qiblaUiState.cityName,
           )
 
+          YourDayQuickToolsSection(
+            onOpenAdhkarReminders = onOpenAdhkarReminders,
+            onOpenBookmarks = onOpenBookmarks,
+            onOpenTasbih = onOpenTasbih,
+          )
+
           StaggeredDayCard(visible = cardsVisible, index = 0, reduceAnimations = reduceAnimations) {
             YourDayNextPrayerCard(
               prayerUiState = prayerUiState,
@@ -215,14 +221,6 @@ fun YourDayScreen(
               qiblaUiState = qiblaUiState,
               isDarkTheme = isDarkTheme,
               onOpenQibla = onOpenQibla,
-            )
-          }
-
-          StaggeredDayCard(visible = cardsVisible, index = 4, reduceAnimations = reduceAnimations) {
-            YourDayQuickToolsSection(
-              onOpenAdhkarReminders = onOpenAdhkarReminders,
-              onOpenBookmarks = onOpenBookmarks,
-              onOpenTasbih = onOpenTasbih,
             )
           }
 
@@ -675,7 +673,7 @@ private fun YourDayCurrentAdhkarCard(
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(
-                imageVector = if (isMorning) Icons.Filled.WbSunny else Icons.Filled.NightsStay,
+                imageVector = QabasatIcons.DuaHandsFilled,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp),
@@ -871,19 +869,21 @@ private fun YourDayQuickToolsSection(
       horizontalArrangement = Arrangement.spacedBy(10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      FilledTonalButton(
-        onClick = onOpenAdhkarReminders,
-        modifier = Modifier
-          .heightIn(min = 48.dp)
-          .testTag("your_day_adhkar_reminders_btn"),
-      ) {
-        Icon(
-          imageVector = Icons.Filled.NotificationsActive,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text("تنبيهات الأذكار")
+      if (onOpenTasbih != null) {
+        Button(
+          onClick = onOpenTasbih,
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("your_day_tasbih_btn"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.RadioButtonChecked,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text("المسبحة")
+        }
       }
 
       if (onOpenBookmarks != null) {
@@ -903,21 +903,19 @@ private fun YourDayQuickToolsSection(
         }
       }
 
-      if (onOpenTasbih != null) {
-        FilledTonalButton(
-          onClick = onOpenTasbih,
-          modifier = Modifier
-            .heightIn(min = 48.dp)
-            .testTag("your_day_tasbih_btn"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.RadioButtonChecked,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(Modifier.width(6.dp))
-          Text("المسبحة")
-        }
+      FilledTonalButton(
+        onClick = onOpenAdhkarReminders,
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("your_day_adhkar_reminders_btn"),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.NotificationsActive,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text("تنبيهات الأذكار")
       }
     }
   }

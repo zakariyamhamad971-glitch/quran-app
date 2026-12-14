@@ -4,6 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.example.data.downloads.DownloadNotificationHelper
+import com.example.data.downloads.MushafContentDownloadStore
+import com.example.data.downloads.MushafContentDownloadWorker
+import com.example.data.downloads.MushafQueueKind
 import com.example.data.quran.QuranApiClient
 import com.example.data.storage.InsufficientStorageSpaceException
 import com.example.data.storage.LocalHotCacheManager
@@ -17,6 +21,7 @@ import com.example.data.storage.StorageTarget
 import com.example.data.storage.StorageTargetKind
 import com.example.data.storage.StorageUnavailableException
 import com.example.data.storage.TransferStatus
+import androidx.work.WorkManager
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -498,16 +503,21 @@ class PdfMushafRepository private constructor(
   private val segmentedEngine = SegmentedDownloadEngine(httpClient)
 
   private val transferJobs = ConcurrentHashMap<String, Job>()
+  private val pendingOfflineCallbacks = ConcurrentHashMap<String, suspend () -> Unit>()
   private val mushafMutexes = ConcurrentHashMap<String, Mutex>()
   private val remoteContentLengthCache = ConcurrentHashMap<String, Long>()
   private val thumbMemoryCache = ConcurrentHashMap<String, Bitmap>()
   @Volatile
   private var lastSafScannedIds: Set<String> = emptySet()
+  private val persistentStore: MushafContentDownloadStore? =
+    appContext?.let { MushafContentDownloadStore.getInstance(it) }
 
   private fun mutexFor(mushafId: String): Mutex =
     mushafMutexes.getOrPut(mushafId) { Mutex() }
 
-  private val _transferStates = MutableStateFlow<Map<String, PdfMushafTransferState>>(emptyMap())
+  private val _transferStates = MutableStateFlow<Map<String, PdfMushafTransferState>>(
+    persistentStore?.pdfTransferStates?.value.orEmpty(),
+  )
   val transferStates: StateFlow<Map<String, PdfMushafTransferState>> = _transferStates.asStateFlow()
 
   private val _offlineDownloadedIds = MutableStateFlow<Set<String>>(indexedOfflineIdsFast())
@@ -519,6 +529,24 @@ class PdfMushafRepository private constructor(
   init {
     scope.launch(Dispatchers.IO) {
       refreshOfflineDownloadedIds()
+    }
+    persistentStore?.let { store ->
+      scope.launch(Dispatchers.IO) {
+        store.pdfTransferStates.collect { bgMap ->
+          _transferStates.update { cur ->
+            val streamingOnly = cur.filterValues { it.isStreamingOpen }
+            bgMap + streamingOnly
+          }
+        }
+      }
+      scope.launch(Dispatchers.IO) {
+        store.completedIds.collect { (kind, id) ->
+          if (kind == MushafQueueKind.EXTENDED_MUSHAF) {
+            refreshFileStateFlows()
+            pendingOfflineCallbacks.remove(id)?.invoke()
+          }
+        }
+      }
     }
   }
 
@@ -907,130 +935,41 @@ class PdfMushafRepository private constructor(
     targetOverride: StorageTarget? = null,
     onCompleted: suspend () -> Unit = {},
   ) {
+    val ctx = appContext
+    val store = persistentStore
+    if (ctx != null && store != null) {
+      pendingOfflineCallbacks[entry.id] = onCompleted
+      val chosenTarget = targetOverride
+        ?: storageManager?.state?.value?.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+        ?: StorageTarget.INTERNAL_DEFAULT
+      store.enqueueExtended(entry, chosenTarget)
+      MushafContentDownloadWorker.enqueue(ctx)
+      return
+    }
+
     if (transferJobs[entry.id]?.isActive == true) return
     val job = scope.launch(Dispatchers.IO) {
-      val mgr = storageManager
       val chosenTarget = targetOverride
-        ?: mgr?.state?.value?.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+        ?: storageManager?.state?.value?.effectiveTarget(StorageCategory.PDF_MUSHAFS)
         ?: StorageTarget.INTERNAL_DEFAULT
-      val estBytes = if (entry.sizeMB > 0.0) (entry.sizeMB * 1024.0 * 1024.0).toLong() else 25L * 1024L * 1024L
-
       try {
-        if (mgr != null) {
-          mgr.ensureFreeSpace(chosenTarget, StorageCategory.PDF_MUSHAFS, estBytes).getOrThrow()
-        }
-
-        val stagingFile = stagingPdfFile(entry.id)
-        var verifiedSha256: String? = null
-        var verifiedSize = -1L
-
-        mutexFor(entry.id).withLock {
-          updateTransferState(
-            PdfMushafTransferState(
-              mushafId = entry.id,
-              isDownloadingOffline = true,
-              progressPercent = 0,
-            ),
-          )
-
-          // Check if a valid already-downloaded/cached local copy exists so we can stage instantly
-          val cached = cachePdfFile(entry.id)
-          if (cached.exists() && isLocalFileInvalid(cached)) {
-            cached.delete()
-          }
-          val hotExisting = hotCacheManager?.getValidCachedFile(
-            StorageCategory.PDF_MUSHAFS,
-            entry.id,
-            validator = { !isLocalFileInvalid(it) },
-          )
-          val reusableLocal: File? = when {
-            hotExisting != null -> hotExisting
-            cached.exists() && !isLocalFileInvalid(cached) -> cached
-            else -> null
-          }
-
-          if (reusableLocal != null) {
-            if (mgr != null) {
-              mgr.fastLocalCopyFile(reusableLocal, stagingFile, reusableLocal.length())
-            } else {
-              reusableLocal.copyTo(stagingFile, overwrite = true)
-            }
-            verifiedSize = stagingFile.length()
-          } else {
-            val res = downloadPdfToTarget(
-              entry = entry,
-              targetFile = stagingFile,
-              isOfflineDownload = true,
+        executeOfflineDownloadSync(
+          entry = entry,
+          targetOverride = chosenTarget,
+          isStillRunnable = { true },
+          onProgress = { pct, downloaded, total ->
+            updateTransferState(
+              PdfMushafTransferState(
+                mushafId = entry.id,
+                isDownloadingOffline = true,
+                progressPercent = pct,
+                downloadedBytes = downloaded,
+                totalBytes = total,
+              ),
             )
-            verifiedSha256 = res.sha256Hex
-            verifiedSize = res.sizeBytes
-          }
-
-          if (chosenTarget.kind == StorageTargetKind.INTERNAL || mgr == null) {
-            val internalDest = offlinePdfFile(entry.id)
-            internalDest.parentFile?.mkdirs()
-            if (internalDest.exists()) internalDest.delete()
-            if (!stagingFile.renameTo(internalDest)) {
-              stagingFile.copyTo(internalDest, overwrite = true)
-              stagingFile.delete()
-            }
-            mgr?.recordItemLocation(
-              category = StorageCategory.PDF_MUSHAFS,
-              itemId = entry.id,
-              target = StorageTarget.INTERNAL_DEFAULT,
-              relativePath = "${entry.id}.pdf",
-              safDocumentUri = null,
-              sizeBytes = verifiedSize.takeIf { it > 0L } ?: internalDest.length(),
-              checksumSha256 = verifiedSha256,
-              lastVerifiedAtMs = System.currentTimeMillis(),
-              stagingPath = null,
-              transferStatus = TransferStatus.COMPLETED,
-            )
-            refreshFileStateFlows()
-            updateTransferState(PdfMushafTransferState(mushafId = entry.id))
-          } else {
-            // Fast path for SD_APP / SAF_TREE:
-            // 1. Keep verified staging file ready in fast internal storage
-            // 2. Seed hot cache immediately so reading opens in milliseconds
-            // 3. Record STAGED item & mark usable right away
-            // 4. Offload slow SD/SAF copy to background WorkManager foreground worker
-            hotCacheManager?.putOrTouchFromLocalFile(
-              category = StorageCategory.PDF_MUSHAFS,
-              itemId = entry.id,
-              sourceFile = stagingFile,
-              checksumSha256 = verifiedSha256,
-            )
-            mgr.recordItemLocation(
-              category = StorageCategory.PDF_MUSHAFS,
-              itemId = entry.id,
-              target = chosenTarget,
-              relativePath = "${entry.id}.pdf",
-              safDocumentUri = null,
-              sizeBytes = verifiedSize.takeIf { it > 0L } ?: stagingFile.length(),
-              checksumSha256 = verifiedSha256,
-              lastVerifiedAtMs = System.currentTimeMillis(),
-              stagingPath = stagingFile.absolutePath,
-              transferStatus = TransferStatus.STAGED,
-            )
-            refreshFileStateFlows()
-            updateTransferState(PdfMushafTransferState(mushafId = entry.id))
-            appContext?.let { ctx ->
-              StorageStagingTransferWorker.enqueue(ctx)
-            } ?: run {
-              // Unit test fallback without Context: perform copy inline
-              mgr.writeFromLocalSourceToTarget(
-                sourceFile = stagingFile,
-                category = StorageCategory.PDF_MUSHAFS,
-                itemId = entry.id,
-                relativePath = "${entry.id}.pdf",
-                target = chosenTarget,
-                mimeType = "application/pdf",
-                checksumSha256 = verifiedSha256,
-              ).getOrThrow()
-              stagingFile.delete()
-            }
-          }
-        }
+          },
+        )
+        updateTransferState(PdfMushafTransferState(mushafId = entry.id))
         onCompleted()
       } catch (e: CancellationException) {
         updateTransferState(PdfMushafTransferState(mushafId = entry.id))
@@ -1047,6 +986,139 @@ class PdfMushafRepository private constructor(
       }
     }
     transferJobs[entry.id] = job
+  }
+
+  internal suspend fun executeOfflineDownloadSync(
+    entry: PdfMushafEntry,
+    targetOverride: StorageTarget? = null,
+    isStillRunnable: () -> Boolean = { true },
+    onProgress: (progressPercent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
+  ) = withContext(Dispatchers.IO) {
+    val mgr = storageManager
+    val chosenTarget = targetOverride
+      ?: mgr?.state?.value?.effectiveTarget(StorageCategory.PDF_MUSHAFS)
+      ?: StorageTarget.INTERNAL_DEFAULT
+    val estBytes = if (entry.sizeMB > 0.0) (entry.sizeMB * 1024.0 * 1024.0).toLong() else 25L * 1024L * 1024L
+
+    if (mgr != null) {
+      mgr.ensureFreeSpace(chosenTarget, StorageCategory.PDF_MUSHAFS, estBytes).getOrThrow()
+    }
+
+    val stagingFile = stagingPdfFile(entry.id)
+    var verifiedSha256: String? = null
+    var verifiedSize = -1L
+
+    mutexFor(entry.id).withLock {
+      if (!isStillRunnable()) throw CancellationException("Paused or canceled")
+
+      val cached = cachePdfFile(entry.id)
+      if (cached.exists() && isLocalFileInvalid(cached)) {
+        cached.delete()
+      }
+      val hotExisting = hotCacheManager?.getValidCachedFile(
+        StorageCategory.PDF_MUSHAFS,
+        entry.id,
+        validator = { !isLocalFileInvalid(it) },
+      )
+      val reusableLocal: File? = when {
+        hotExisting != null -> hotExisting
+        cached.exists() && !isLocalFileInvalid(cached) -> cached
+        else -> null
+      }
+
+      if (reusableLocal != null) {
+        if (mgr != null) {
+          mgr.fastLocalCopyFile(reusableLocal, stagingFile, reusableLocal.length())
+        } else {
+          reusableLocal.copyTo(stagingFile, overwrite = true)
+        }
+        verifiedSize = stagingFile.length()
+        onProgress(99, verifiedSize, verifiedSize)
+      } else {
+        val url = "$MUSHAF_BASE_URL${entry.file}"
+        val estimatedFallback = (entry.sizeMB * 1024.0 * 1024.0).toLong()
+        val res = segmentedEngine.downloadToStaging(
+          url = url,
+          stagingFile = stagingFile,
+          expectedMinBytes = 1024L,
+          requirePdfMagicHeader = true,
+          onProgress = { downloaded, total ->
+            if (!isStillRunnable()) {
+              throw CancellationException("Paused or canceled")
+            }
+            val denom = if (total > 0L) total else estimatedFallback
+            val pct = if (denom > 0L) {
+              ((downloaded * 99L) / denom).toInt().coerceIn(0, 99)
+            } else {
+              0
+            }
+            onProgress(pct, downloaded, denom)
+          },
+        )
+        remoteContentLengthCache[entry.id] = res.sizeBytes
+        verifiedSha256 = res.sha256Hex
+        verifiedSize = res.sizeBytes
+      }
+
+      if (!isStillRunnable()) throw CancellationException("Paused or canceled")
+
+      if (chosenTarget.kind == StorageTargetKind.INTERNAL || mgr == null) {
+        val internalDest = offlinePdfFile(entry.id)
+        internalDest.parentFile?.mkdirs()
+        if (internalDest.exists()) internalDest.delete()
+        if (!stagingFile.renameTo(internalDest)) {
+          stagingFile.copyTo(internalDest, overwrite = true)
+          stagingFile.delete()
+        }
+        mgr?.recordItemLocation(
+          category = StorageCategory.PDF_MUSHAFS,
+          itemId = entry.id,
+          target = StorageTarget.INTERNAL_DEFAULT,
+          relativePath = "${entry.id}.pdf",
+          safDocumentUri = null,
+          sizeBytes = verifiedSize.takeIf { it > 0L } ?: internalDest.length(),
+          checksumSha256 = verifiedSha256,
+          lastVerifiedAtMs = System.currentTimeMillis(),
+          stagingPath = null,
+          transferStatus = TransferStatus.COMPLETED,
+        )
+        refreshFileStateFlows()
+      } else {
+        hotCacheManager?.putOrTouchFromLocalFile(
+          category = StorageCategory.PDF_MUSHAFS,
+          itemId = entry.id,
+          sourceFile = stagingFile,
+          checksumSha256 = verifiedSha256,
+        )
+        mgr.recordItemLocation(
+          category = StorageCategory.PDF_MUSHAFS,
+          itemId = entry.id,
+          target = chosenTarget,
+          relativePath = "${entry.id}.pdf",
+          safDocumentUri = null,
+          sizeBytes = verifiedSize.takeIf { it > 0L } ?: stagingFile.length(),
+          checksumSha256 = verifiedSha256,
+          lastVerifiedAtMs = System.currentTimeMillis(),
+          stagingPath = stagingFile.absolutePath,
+          transferStatus = TransferStatus.STAGED,
+        )
+        refreshFileStateFlows()
+        appContext?.let { ctx ->
+          StorageStagingTransferWorker.enqueue(ctx)
+        } ?: run {
+          mgr.writeFromLocalSourceToTarget(
+            sourceFile = stagingFile,
+            category = StorageCategory.PDF_MUSHAFS,
+            itemId = entry.id,
+            relativePath = "${entry.id}.pdf",
+            target = chosenTarget,
+            mimeType = "application/pdf",
+            checksumSha256 = verifiedSha256,
+          ).getOrThrow()
+          stagingFile.delete()
+        }
+      }
+    }
   }
 
   suspend fun forceRedownloadOffline(
@@ -1335,7 +1407,23 @@ class PdfMushafRepository private constructor(
     res
   }
 
+  fun pauseOfflineDownload(mushafId: String) {
+    persistentStore?.pause(mushafId)
+    val ctx = appContext
+    if (ctx != null && persistentStore?.hasRunnableTasks() == false) {
+      runCatching { WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(MushafContentDownloadWorker.UNIQUE_WORK_NAME) }
+      DownloadNotificationHelper.cancelMushafNotification(ctx)
+    }
+  }
+
   fun cancelTransfer(mushafId: String) {
+    persistentStore?.cancel(mushafId)
+    pendingOfflineCallbacks.remove(mushafId)
+    val ctx = appContext
+    if (ctx != null && persistentStore?.hasRunnableTasks() == false) {
+      runCatching { WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(MushafContentDownloadWorker.UNIQUE_WORK_NAME) }
+      DownloadNotificationHelper.cancelMushafNotification(ctx)
+    }
     transferJobs.remove(mushafId)?.cancel()
     File(persistentDir, "$mushafId.pdf.part").delete()
     File(cachePdfDir, "$mushafId.pdf.part").delete()

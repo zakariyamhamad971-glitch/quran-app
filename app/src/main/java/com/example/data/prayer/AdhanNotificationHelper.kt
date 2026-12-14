@@ -33,9 +33,6 @@ object AdhanNotificationHelper {
   const val NOTIFICATION_ID_PRE_ADHAN = 2003
   const val NOTIFICATION_ID_IQAMA_ALARM = 2004
   const val NOTIFICATION_ID_KHATMA_REMINDER = 2010
-  const val NOTIFICATION_ID_ADHKAR_MORNING = 2021
-  const val NOTIFICATION_ID_ADHKAR_EVENING = 2022
-  const val NOTIFICATION_ID_ADHKAR_AFTER_PRAYER = 2023
 
   const val EXTRA_PRAYER_KEY = "extra_prayer_key"
   const val EXTRA_DATE_KEY = "extra_date_key"
@@ -43,7 +40,6 @@ object AdhanNotificationHelper {
   const val EXTRA_LOCATION_NAME = "extra_location_name"
   const val EXTRA_IS_TEST = "extra_is_test"
   const val EXTRA_IS_IQAMA = "extra_is_iqama"
-  const val EXTRA_ADHKAR_REMINDER_KIND = "extra_adhkar_reminder_kind"
   private const val NOTIFICATION_ACCENT_COLOR = 0xFF0F6B50.toInt()
 
   fun ensureChannels(context: Context) {
@@ -524,64 +520,6 @@ object AdhanNotificationHelper {
       .build()
     runCatching {
       nm.notify(NOTIFICATION_ID_KHATMA_REMINDER, notif)
-    }
-  }
-
-  fun showAdhkarReminderNotification(
-    context: Context,
-    reminderType: com.example.data.adhkar.AdhkarReminderType,
-    categoryId: String,
-    prayerType: PrayerType? = null,
-  ) {
-    if (!canPostNotifications(context)) return
-    ensureChannels(context)
-    val nm = context.getSystemService(NotificationManager::class.java) ?: return
-    val (notifId, reqCode, title, body) = when (reminderType) {
-      com.example.data.adhkar.AdhkarReminderType.MORNING -> listOf(
-        NOTIFICATION_ID_ADHKAR_MORNING,
-        9411,
-        "موعد أذكار الصباح",
-        "اضغط لفتح أذكار الصباح وقراءتها",
-      )
-      com.example.data.adhkar.AdhkarReminderType.EVENING -> listOf(
-        NOTIFICATION_ID_ADHKAR_EVENING,
-        9412,
-        "موعد أذكار المساء",
-        "اضغط لفتح أذكار المساء وقراءتها",
-      )
-      com.example.data.adhkar.AdhkarReminderType.AFTER_PRAYER -> {
-        val prayerLabel = prayerType?.arabicName?.let { "صلاة $it" } ?: "الصلاة"
-        listOf(
-          NOTIFICATION_ID_ADHKAR_AFTER_PRAYER,
-          9413,
-          "الأذكار بعد السلام من $prayerLabel",
-          "اضغط لفتح أذكار ما بعد الصلاة",
-        )
-      }
-    }
-    val openIntent = Intent(context, MainActivity::class.java).apply {
-      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-      putExtra(MainActivity.EXTRA_APP_DESTINATION, MainActivity.DEST_ADHKAR_CATEGORY)
-      putExtra(MainActivity.EXTRA_ADHKAR_CATEGORY_ID, categoryId)
-    }
-    val contentPi = PendingIntent.getActivity(
-      context,
-      reqCode as Int,
-      openIntent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    val notif = NotificationCompat.Builder(context, CHANNEL_QABASAT_REMINDERS)
-      .setSmallIcon(R.drawable.ic_adhan_notification)
-      .setColor(NOTIFICATION_ACCENT_COLOR)
-      .setSubText(context.getString(R.string.app_name))
-      .setContentTitle(title as String)
-      .setContentText(body as String)
-      .setAutoCancel(true)
-      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-      .setContentIntent(contentPi)
-      .build()
-    runCatching {
-      nm.notify(notifId as Int, notif)
     }
   }
 

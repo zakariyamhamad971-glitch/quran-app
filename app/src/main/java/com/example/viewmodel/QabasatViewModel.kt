@@ -19,6 +19,9 @@ import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
 import com.example.data.integrity.AssetHashStatus
 import com.example.data.integrity.VerifiedDiskCache
+import com.example.data.mutashabihat.MutashabihatIndex
+import com.example.data.mutashabihat.MutashabihatRepository
+import com.example.data.mutashabihat.MutashabihatUiState
 import com.example.data.pdf.ColorsGuideParser
 import com.example.data.pdf.PdfMushafEntry
 import com.example.data.pdf.PdfMushafRepository
@@ -249,6 +252,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private val diskCache = VerifiedDiskCache(application)
   private val fontManager = PageFontManager(diskCache)
   private val quranRepository = QuranRepository(application, diskCache, fontManager)
+  private val mutashabihatRepository = MutashabihatRepository(application, diskCache)
   private val verseInsightsRepository = VerseInsightsRepository(diskCache)
   private val audioRepository = AudioRepository(application, diskCache)
   private val audioDownloadManager = AudioDownloadManager.getInstance(application)
@@ -301,6 +305,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     fontManager = fontManager,
     scope = viewModelScope,
     storageManager = storageLocationManager,
+    appContext = application,
   )
 
   val tafsirCatalogState: StateFlow<TafsirCatalogUiState> = tafsirRegistryRepository.catalogState
@@ -361,6 +366,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   // Isolated verse insights state so opening/loading tafsir never recomposes the Mushaf pager
   private val _verseInsightsState = MutableStateFlow<VerseInsightsUiState>(VerseInsightsUiState.Hidden)
   val verseInsightsState: StateFlow<VerseInsightsUiState> = _verseInsightsState.asStateFlow()
+
+  // Isolated Mutashabihat state built lazily on first open
+  private val _mutashabihatState = MutableStateFlow<MutashabihatUiState>(MutashabihatUiState.Hidden)
+  val mutashabihatState: StateFlow<MutashabihatUiState> = _mutashabihatState.asStateFlow()
 
   val tafsirFontSizeSpState: StateFlow<Float> = preferences.stateFlow
     .map { it.tafsirFontSizeSp }
@@ -1408,6 +1417,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
         val adhanCreditsDeferred = async { AdhanSoundRepository(getApplication()).loadAdhanCredits() }
         val hashes = hashesDeferred.await()
         val credits = creditsDeferred.await() +
+          MutashabihatRepository.creditSourceInfo() +
           tafsirCreditsDeferred.await() +
           adhanCreditsDeferred.await()
         creditsLoaded = true
@@ -2756,6 +2766,10 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun pauseTafsirDownload(editionId: String) {
+    tafsirRegistryRepository.pauseDownload(editionId)
+  }
+
   fun cancelTafsirDownload(editionId: String) {
     tafsirRegistryRepository.cancelDownload(editionId)
   }
@@ -2895,6 +2909,75 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun dismissVerseInsights() {
     _verseInsightsState.value = VerseInsightsUiState.Hidden
+  }
+
+  private var mutashabihatJob: Job? = null
+
+  fun openMutashabihatForVerse(verseKey: String) {
+    val st = _uiState.value
+    if (st.activeMushafIsPdf) return
+    val activeMushafId = MushafRegistry.getByEdition(st.mushafEdition).id
+    if (activeMushafId != "madinah_1421" && activeMushafId != "tajweed_v4") return
+    val coord = MutashabihatIndex.parseVerseKey(verseKey) ?: return
+
+    val cached = mutashabihatRepository.getCachedIndexOrNull()
+    if (cached != null) {
+      _mutashabihatState.value = MutashabihatUiState.Ready(
+        result = cached.query(coord.surahId, coord.ayahNumber),
+        navigationDirection = 0,
+      )
+      return
+    }
+
+    mutashabihatJob?.cancel()
+    _mutashabihatState.value = MutashabihatUiState.Loading(coord.surahId, coord.ayahNumber)
+    mutashabihatJob = viewModelScope.launch {
+      mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
+        .onSuccess { index ->
+          _mutashabihatState.value = MutashabihatUiState.Ready(
+            result = index.query(coord.surahId, coord.ayahNumber),
+            navigationDirection = 0,
+          )
+        }
+        .onFailure {
+          _mutashabihatState.value = MutashabihatUiState.Error(
+            surahId = coord.surahId,
+            ayahNumber = coord.ayahNumber,
+            message = "تعذر تحميل بيانات المتشابهات",
+          )
+        }
+    }
+  }
+
+  fun navigateMutashabihatTo(surahId: Int, ayahNumber: Int, direction: Int) {
+    val cached = mutashabihatRepository.getCachedIndexOrNull()
+    if (cached != null) {
+      _mutashabihatState.value = MutashabihatUiState.Ready(
+        result = cached.query(surahId, ayahNumber),
+        navigationDirection = direction,
+      )
+      return
+    }
+    mutashabihatJob?.cancel()
+    mutashabihatJob = viewModelScope.launch {
+      mutashabihatRepository.ensureIndexReady(fallbackSurahs = _uiState.value.surahs)
+        .onSuccess { index ->
+          _mutashabihatState.value = MutashabihatUiState.Ready(
+            result = index.query(surahId, ayahNumber),
+            navigationDirection = direction,
+          )
+        }
+    }
+  }
+
+  fun dismissMutashabihat() {
+    mutashabihatJob?.cancel()
+    _mutashabihatState.value = MutashabihatUiState.Hidden
+  }
+
+  fun openMutashabihatTargetInReader(verseKey: String, pageNumber: Int) {
+    dismissMutashabihat()
+    jumpToVerse(verseKey, pageNumber)
   }
 
   fun setTafsirFontSizeSp(sizeSp: Float) {
