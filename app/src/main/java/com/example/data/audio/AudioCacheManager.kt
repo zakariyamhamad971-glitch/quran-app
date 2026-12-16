@@ -403,6 +403,8 @@ class AudioCacheManager(
     url: String,
     targetOverride: StorageTarget? = null,
     onProgress: ((Float) -> Unit)? = null,
+    httpClientOverride: OkHttpClient? = null,
+    onByteProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
   ): Result<File> = withContext(Dispatchers.IO) {
     val key = cacheKey(reciterKey, surahId)
     val chosenTarget = targetOverride
@@ -454,7 +456,12 @@ class AudioCacheManager(
         }
       }
 
-      val dlResult = segmentedEngine.downloadToStaging(
+      val activeEngine = if (httpClientOverride != null) {
+        SegmentedDownloadEngine(httpClientOverride)
+      } else {
+        segmentedEngine
+      }
+      val dlResult = activeEngine.downloadToStaging(
         url = url,
         stagingFile = stagingFile,
         expectedMinBytes = 1025L,
@@ -464,6 +471,7 @@ class AudioCacheManager(
             contentType.contains("octet-stream", ignoreCase = true)
         },
         onProgress = { downloaded, total ->
+          onByteProgress?.invoke(downloaded, total)
           val pct = if (total > 0L) {
             (downloaded.toFloat() / total.toFloat()).coerceIn(0.01f, 0.99f)
           } else {

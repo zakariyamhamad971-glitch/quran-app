@@ -197,6 +197,12 @@ class TafsirDownloadWorker(
               downloadedBytes = lastProgressBytes,
               errorMessage = friendly,
             )
+            DownloadNotificationHelper.showTafsirFailed(
+              context = applicationContext,
+              editionId = edition.id,
+              title = edition.nameAr,
+              errorMessage = friendly,
+            )
           }
         }
       }

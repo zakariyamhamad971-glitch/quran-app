@@ -8,6 +8,14 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.StartupStabilityManager
+import com.example.data.downloads.DownloadNotificationHelper
+import com.example.data.downloads.DownloadPreferences
+import com.example.data.downloads.UnifiedDownloadExecutor
+import com.example.data.downloads.UnifiedDownloadItem
+import com.example.data.downloads.UnifiedDownloadKind
+import com.example.data.downloads.UnifiedDownloadQueueStore
+import com.example.data.downloads.UnifiedDownloadWorker
+import com.example.data.downloads.UnifiedQueueSummary
 import com.example.data.audio.AudioBatchUiSummary
 import com.example.data.audio.AudioDownloadManager
 import com.example.data.audio.AudioRepository
@@ -263,6 +271,11 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
   private val audioCacheManager = audioDownloadManager.cacheManager
   private val storageLocationManager = StorageLocationManager.getInstance(application)
   private val localHotCacheManager = LocalHotCacheManager.getInstance(application)
+  private val unifiedDownloadQueueStore = UnifiedDownloadQueueStore.getInstance(application)
+  private val downloadPreferences = DownloadPreferences.getInstance(application)
+  val unifiedDownloadItems: StateFlow<List<UnifiedDownloadItem>> = unifiedDownloadQueueStore.itemsState
+  val unifiedQueueSummary: StateFlow<UnifiedQueueSummary> = unifiedDownloadQueueStore.summaryState
+  val allowMobileDataDownloadsState: StateFlow<Boolean> = downloadPreferences.allowMobileDataDownloads
   val storageState: StateFlow<StorageSettingsUiState> = storageLocationManager.state
   val hotCacheUsageBytes: StateFlow<Long> = localHotCacheManager.usageBytes
 
@@ -301,6 +314,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     quranRepository = quranRepository,
     fontManager = fontManager,
     scope = viewModelScope,
+    context = application,
   )
 
   val mushafDownloadManager = MushafDownloadManager(
@@ -498,6 +512,18 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
       localHotCacheManager.refreshUsageAsync()
       hotCacheMaxBytesState.collect { maxBytes ->
         localHotCacheManager.setMaxBytes(maxBytes)
+      }
+    }
+    viewModelScope.launch {
+      unifiedDownloadQueueStore.completedEvents.collect { completed ->
+        when (completed.kind) {
+          UnifiedDownloadKind.TAFSIR -> tafsirRegistryRepository.refreshLocalDownloadsSnapshot()
+          UnifiedDownloadKind.RECITER, UnifiedDownloadKind.AUDIO_SURAH ->
+            audioCacheManager.refreshDownloadedKeys(force = true)
+          UnifiedDownloadKind.PDF_MUSHAF -> pdfMushafRepository.refreshOfflineDownloadedIds()
+          UnifiedDownloadKind.TEXT_MUSHAF -> Unit
+          UnifiedDownloadKind.ADHAN_AUDIO, UnifiedDownloadKind.ADHAN_BACKGROUND -> Unit
+        }
       }
     }
   }
@@ -3007,7 +3033,7 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun setMutashabihatMinWords(minWords: Int) {
     val ready = _mutashabihatState.value as? MutashabihatUiState.Ready ?: return
-    val clamped = minWords.coerceIn(2, 5)
+    val clamped = minWords.coerceIn(1, 5)
     if (ready.result.minConsecutiveWords == clamped && ready.result.selectedWordRange == null) return
     runMutashabihatQuery(
       surahId = ready.result.surahId,
@@ -3555,6 +3581,18 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
     appUpdateManager.startDownloadAndInstall(update)
   }
 
+  fun pauseUpdateDownload() {
+    appUpdateManager.pauseDownload()
+  }
+
+  fun resumeUpdateDownload() {
+    appUpdateManager.resumeDownload()
+  }
+
+  fun openReadyUpdateInstall(apkPath: String? = null) {
+    appUpdateManager.openReadyUpdateInstall(apkPath)
+  }
+
   fun cancelUpdateDownload() {
     appUpdateManager.cancelDownload()
   }
@@ -3656,6 +3694,71 @@ class QabasatViewModel(application: Application) : AndroidViewModel(application)
 
   fun dismissStorageMigrationStatus() {
     storageLocationManager.dismissMigrationStatus()
+  }
+
+  fun setAllowMobileDataDownloads(allowed: Boolean) {
+    downloadPreferences.setAllowMobileDataDownloads(allowed)
+    if (unifiedDownloadQueueStore.hasUnfinishedWork()) {
+      UnifiedDownloadWorker.scheduleIfPending(getApplication())
+    }
+  }
+
+  fun pauseUnifiedDownload(id: String) {
+    unifiedDownloadQueueStore.pauseItem(id)
+    if (!unifiedDownloadQueueStore.hasRunnableOrNetworkWaitingWork()) {
+      DownloadNotificationHelper.cancelUnifiedQueueNotification(getApplication())
+    }
+  }
+
+  fun resumeUnifiedDownload(id: String) {
+    unifiedDownloadQueueStore.resumeItem(id)
+    UnifiedDownloadWorker.enqueueImmediateConnected(getApplication())
+  }
+
+  fun cancelUnifiedDownload(id: String) {
+    val removed = unifiedDownloadQueueStore.cancelItem(id)
+    if (removed != null) {
+      viewModelScope.launch(Dispatchers.IO) {
+        UnifiedDownloadExecutor.cleanupPartFilesForCanceledItem(getApplication(), removed)
+      }
+    }
+    if (!unifiedDownloadQueueStore.hasUnfinishedWork()) {
+      DownloadNotificationHelper.cancelUnifiedQueueNotification(getApplication())
+    }
+  }
+
+  fun retryUnifiedDownload(id: String) {
+    unifiedDownloadQueueStore.retryItem(id)
+    UnifiedDownloadWorker.enqueueImmediateConnected(getApplication())
+  }
+
+  fun pauseAllUnifiedDownloads() {
+    unifiedDownloadQueueStore.pauseAll()
+    DownloadNotificationHelper.cancelUnifiedQueueNotification(getApplication())
+  }
+
+  fun resumeAllUnifiedDownloads() {
+    unifiedDownloadQueueStore.resumeAll()
+    UnifiedDownloadWorker.enqueueImmediateConnected(getApplication())
+  }
+
+  fun cancelAllUnifiedDownloads() {
+    val removed = unifiedDownloadQueueStore.cancelAll()
+    if (removed.isNotEmpty()) {
+      viewModelScope.launch(Dispatchers.IO) {
+        removed.forEach { UnifiedDownloadExecutor.cleanupPartFilesForCanceledItem(getApplication(), it) }
+      }
+    }
+    DownloadNotificationHelper.cancelUnifiedQueueNotification(getApplication())
+  }
+
+  fun clearCompletedUnifiedDownloads() {
+    unifiedDownloadQueueStore.clearCompleted()
+  }
+
+  fun retryAllFailedUnifiedDownloads() {
+    unifiedDownloadQueueStore.retryAllFailed()
+    UnifiedDownloadWorker.enqueueImmediateConnected(getApplication())
   }
 
   override fun onCleared() {

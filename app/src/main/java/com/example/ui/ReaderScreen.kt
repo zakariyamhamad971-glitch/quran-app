@@ -152,6 +152,7 @@ import com.example.ui.components.AudioPickerSheetMode
 import com.example.ui.components.CompactDockedAudioPlayer
 import com.example.ui.components.CompactRecitersPopup
 import com.example.ui.components.CreditsAndIntegrityDialog
+import com.example.ui.components.DownloadsManagerScreen
 import com.example.ui.components.FullScreenQuranIndex
 import com.example.ui.components.InsightsSourceFilter
 import com.example.data.adhkar.AdhkarReminderCategoryResolver
@@ -354,6 +355,7 @@ private fun ReaderScreenContent(
   var showMushafsManager by rememberSaveable { mutableStateOf(false) }
   var showRecitersManager by rememberSaveable { mutableStateOf(false) }
   var showTafsirManager by rememberSaveable { mutableStateOf(false) }
+  var showDownloadsManager by rememberSaveable { mutableStateOf(false) }
   var showAdhanSettingsSheet by rememberSaveable { mutableStateOf(false) }
   var showMuadhinsSheetFromSettings by rememberSaveable { mutableStateOf(false) }
   var muadhinsTargetPrayerFromSettings by rememberSaveable { mutableStateOf<PrayerType?>(null) }
@@ -487,6 +489,7 @@ private fun ReaderScreenContent(
     !isBookmarksNotesOpen &&
     !isTasbihOpen &&
     !showMushafsManager &&
+    !showDownloadsManager &&
     pendingMushafDestination == null &&
     !showSettingsSheet &&
     !showAdhanSettingsSheet &&
@@ -505,6 +508,7 @@ private fun ReaderScreenContent(
     !isTasbihOpen &&
     !isIndexOpen &&
     !showMushafsManager &&
+    !showDownloadsManager &&
     pendingMushafDestination == null &&
     !showSettingsSheet &&
     !showAdhanSettingsSheet &&
@@ -519,6 +523,7 @@ private fun ReaderScreenContent(
     !isAdhkarRemindersOpen &&
     !isBookmarksNotesOpen &&
     !showMushafsManager &&
+    !showDownloadsManager &&
     pendingMushafDestination == null &&
     !showSettingsSheet &&
     !showAdhanSettingsSheet &&
@@ -678,6 +683,7 @@ private fun ReaderScreenContent(
     showMushafsManager = false
     showRecitersManager = false
     showTafsirManager = false
+    showDownloadsManager = false
     showAdhanSettingsSheet = false
     showMuadhinsSheetFromSettings = false
     showAdhkarSettingsSheet = false
@@ -717,6 +723,44 @@ private fun ReaderScreenContent(
         adhkarViewModel.onAdhkarSectionOpened()
         adhkarViewModel.markCategoryOpened(resolvedCatId)
         adhkarNavState.openCategory(resolvedCatId, null)
+      }
+      req.appDestination == MainActivity.DEST_TAFSIR_MANAGER -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+        showTafsirManager = true
+      }
+      req.appDestination == MainActivity.DEST_MUSHAFS_MANAGER -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+        showMushafsManager = true
+      }
+      req.appDestination == MainActivity.DEST_RECITER_DOWNLOADS -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+        showRecitersManager = true
+      }
+      req.appDestination == MainActivity.DEST_DOWNLOADS_MANAGER -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+        showDownloadsManager = true
+      }
+      req.appDestination == MainActivity.DEST_ADHAN_SETTINGS -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
+        showAdhanSettingsSheet = true
+      }
+      req.appDestination == MainActivity.DEST_APP_UPDATE_INSTALL -> {
+        viewModel.openReadyUpdateInstall(req.updateApkPath)
+      }
+      req.appDestination == MainActivity.DEST_MUSHAF_SETUP -> {
+        isQiblaOpen = false
+        isIndexOpen = false
+        isHomeOpen = true
       }
       !req.openReader -> {
         isQiblaOpen = false
@@ -1343,6 +1387,7 @@ private fun ReaderScreenContent(
                     isQiblaOpen = true
                   },
                   applyBottomNavInsets = true,
+                  onOpenDownloadsManager = { showDownloadsManager = true },
                 )
               }
             }
@@ -1431,6 +1476,7 @@ private fun ReaderScreenContent(
                     isQiblaOpen = true
                   },
                   applyBottomNavInsets = false,
+                  onOpenDownloadsManager = { showDownloadsManager = true },
                 )
               }
             }
@@ -1873,6 +1919,10 @@ private fun ReaderScreenContent(
           viewModel.loadPdfManifest()
           showMushafsManager = true
         },
+        onOpenDownloadsManager = {
+          showSettingsSheet = false
+          showDownloadsManager = true
+        },
         onOpenTajweedLegend = {
           viewModel.ensureTajweedLegendLoaded()
           showTajweedLegend = true
@@ -1942,6 +1992,7 @@ private fun ReaderScreenContent(
           showAdhanSettingsSheet = false
           prayerViewModel.refreshAlarmsAndNotification()
         },
+        onOpenDownloadsManager = { showDownloadsManager = true },
       )
     }
 
@@ -1970,6 +2021,7 @@ private fun ReaderScreenContent(
           },
           onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
           onDismiss = { editingAdhanPrayer = null },
+          onOpenDownloadsManager = { showDownloadsManager = true },
         )
       }
     }
@@ -2004,6 +2056,7 @@ private fun ReaderScreenContent(
           showMuadhinsSheetFromSettings = false
           muadhinsTargetPrayerFromSettings = null
         },
+        onOpenDownloadsManager = { showDownloadsManager = true },
       )
     }
 
@@ -2016,6 +2069,7 @@ private fun ReaderScreenContent(
         pdfManifestLoading = uiState.pdfManifestLoading,
         pdfManifestError = uiState.pdfManifestError,
         onClose = { showMushafsManager = false },
+        onOpenDownloadsManager = { showDownloadsManager = true },
         onMushafActivated = {
           showMushafsManager = false
           hasSelectedSurah = true
@@ -2033,6 +2087,7 @@ private fun ReaderScreenContent(
           showRecitersManager = false
           downloadReciterKey = null
         },
+        onOpenDownloadsManager = { showDownloadsManager = true },
       )
     }
 
@@ -2319,6 +2374,29 @@ private fun ReaderScreenContent(
       ReaderTafsirManagerHost(
         viewModel = viewModel,
         onClose = { showTafsirManager = false },
+        onOpenDownloadsManager = { showDownloadsManager = true },
+      )
+    }
+
+    if (showDownloadsManager) {
+      val unifiedItems by viewModel.unifiedDownloadItems.collectAsStateWithLifecycle()
+      val unifiedSummary by viewModel.unifiedQueueSummary.collectAsStateWithLifecycle()
+      val allowMobileDataDownloads by viewModel.allowMobileDataDownloadsState.collectAsStateWithLifecycle()
+      DownloadsManagerScreen(
+        items = unifiedItems,
+        summary = unifiedSummary,
+        allowMobileDataDownloads = allowMobileDataDownloads,
+        onToggleAllowMobileData = viewModel::setAllowMobileDataDownloads,
+        onPauseItem = viewModel::pauseUnifiedDownload,
+        onResumeItem = viewModel::resumeUnifiedDownload,
+        onCancelItem = viewModel::cancelUnifiedDownload,
+        onRetryItem = viewModel::retryUnifiedDownload,
+        onPauseAll = viewModel::pauseAllUnifiedDownloads,
+        onResumeAll = viewModel::resumeAllUnifiedDownloads,
+        onCancelAll = viewModel::cancelAllUnifiedDownloads,
+        onClearCompleted = viewModel::clearCompletedUnifiedDownloads,
+        onRetryAllFailed = viewModel::retryAllFailedUnifiedDownloads,
+        onClose = { showDownloadsManager = false },
       )
     }
 
@@ -2858,6 +2936,7 @@ private fun ReaderVerseInsightsHost(
 private fun ReaderTafsirManagerHost(
   viewModel: QabasatViewModel,
   onClose: () -> Unit,
+  onOpenDownloadsManager: () -> Unit,
 ) {
   val catalogState by viewModel.tafsirCatalogState.collectAsStateWithLifecycle()
   val downloadStates by viewModel.tafsirDownloadStates.collectAsStateWithLifecycle()
@@ -2877,6 +2956,7 @@ private fun ReaderTafsirManagerHost(
     onUpdateDownloaded = { dl -> viewModel.updateDownloadedTafsir(dl) },
     onDeleteDownloaded = { editionId -> viewModel.deleteDownloadedTafsir(editionId) },
     onClose = onClose,
+    onOpenDownloadsManager = onOpenDownloadsManager,
     storageState = storageState,
     onStartOrResumeDownloadToTarget = { edition, target ->
       viewModel.startOrResumeTafsirDownload(edition, targetOverride = target)
@@ -2908,6 +2988,7 @@ private fun ReaderSettingsHost(
   onOpenAdhanSettings: () -> Unit,
   onOpenAdhkarSettings: () -> Unit,
   onOpenMushafsManager: () -> Unit,
+  onOpenDownloadsManager: () -> Unit,
   onOpenTajweedLegend: () -> Unit,
   onOpenCredits: () -> Unit,
   onDismiss: () -> Unit,
@@ -2924,6 +3005,7 @@ private fun ReaderSettingsHost(
   val storageState by viewModel.storageState.collectAsStateWithLifecycle()
   val hotCacheMaxBytes by viewModel.hotCacheMaxBytesState.collectAsStateWithLifecycle()
   val hotCacheUsageBytes by viewModel.hotCacheUsageBytes.collectAsStateWithLifecycle()
+  val unifiedSummary by viewModel.unifiedQueueSummary.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
     viewModel.ensureAllDownloadableRecitersLoaded()
@@ -2968,6 +3050,8 @@ private fun ReaderSettingsHost(
     onOpenAdhanSettings = onOpenAdhanSettings,
     onOpenAdhkarSettings = onOpenAdhkarSettings,
     onOpenMushafsManager = onOpenMushafsManager,
+    onOpenDownloadsManager = onOpenDownloadsManager,
+    unifiedDownloadsActiveCount = unifiedSummary.activeCount + unifiedSummary.queuedCount,
     onToggleDarkMode = { viewModel.toggleDarkMode() },
     onSelectBackgroundTheme = { theme -> viewModel.setBackgroundTheme(theme) },
     onSelectPageViewMode = { mode -> viewModel.setPageViewMode(mode) },
@@ -3009,6 +3093,7 @@ private fun ReaderReciterManagerHost(
   surahs: List<SurahMeta>,
   initialReciterKey: String?,
   onClose: () -> Unit,
+  onOpenDownloadsManager: () -> Unit,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val downloadableRecitersState by viewModel.downloadableRecitersState.collectAsStateWithLifecycle()
@@ -3055,6 +3140,7 @@ private fun ReaderReciterManagerHost(
       viewModel.clearAudioLowStorageMessage()
     },
     onClose = onClose,
+    onOpenDownloadsManager = onOpenDownloadsManager,
     initialReciterKey = initialReciterKey,
     storageState = storageState,
     onDownloadSurahToTarget = { reciter, surahId, target ->
@@ -3081,6 +3167,7 @@ private fun ReaderMushafsManagerHost(
   pdfManifestLoading: Boolean,
   pdfManifestError: String?,
   onClose: () -> Unit,
+  onOpenDownloadsManager: () -> Unit,
   onMushafActivated: () -> Unit,
 ) {
   val downloadedTextIds by viewModel.downloadedMushafIdsState.collectAsStateWithLifecycle()
@@ -3121,6 +3208,7 @@ private fun ReaderMushafsManagerHost(
     onDeletePdfMushaf = { entry -> viewModel.deletePdfMushafOffline(entry) },
     onForceUpdatePdfMushaf = { entry -> viewModel.forceUpdatePdfMushaf(entry) },
     onClose = onClose,
+    onOpenDownloadsManager = onOpenDownloadsManager,
     storageState = storageState,
     onDownloadPdfMushafToTarget = { entry, target ->
       viewModel.downloadPdfMushafOffline(entry, targetOverride = target)
@@ -3205,28 +3293,63 @@ private fun AppUpdateDialogHost(
     is AppUpdateState.Downloading -> {
       AlertDialog(
         onDismissRequest = {},
-        title = { Text("جاري تحميل التحديث") },
+        title = {
+          Text(
+            text = when {
+              state.isPaused -> "تم إيقاف تحميل التحديث مؤقتاً"
+              state.waitingForNetwork -> "تحديث التطبيق — في انتظار الاتصال"
+              else -> "جاري تحميل التحديث"
+            },
+          )
+        },
         text = {
           Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             val pct = state.progressPercent
-            if (pct != null) {
+            if (pct != null && !state.waitingForNetwork) {
               LinearProgressIndicator(
                 progress = { pct / 100f },
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("update_download_progress_bar"),
               )
-              Text(text = "جاري التنزيل ($pct%)")
+              Text(
+                text = if (state.isPaused) {
+                  "تم إيقاف التحميل مؤقتاً ($pct%)"
+                } else {
+                  "جاري التنزيل ($pct%)"
+                },
+              )
             } else {
               LinearProgressIndicator(
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("update_download_progress_bar"),
               )
-              Text(text = "جاري التنزيل...")
+              Text(
+                text = when {
+                  state.waitingForNetwork -> "في انتظار الاتصال بالإنترنت للاستئناف تلقائياً..."
+                  else -> "جاري التنزيل..."
+                },
+              )
+            }
+            Text(
+              text = "يستمر التحميل في الخلفية عبر الإشعار المستمر، ما لم يُختر «إيقاف إجباري» من إعدادات النظام.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        },
+        dismissButton = {
+          if (state.isPaused) {
+            TextButton(onClick = { viewModel.resumeUpdateDownload() }) {
+              Text("استئناف")
+            }
+          } else {
+            TextButton(onClick = { viewModel.pauseUpdateDownload() }) {
+              Text("إيقاف مؤقت")
             }
           }
         },

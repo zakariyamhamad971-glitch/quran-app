@@ -100,36 +100,55 @@ class AdhanBackgroundRepository(private val context: Context) {
       }
     }
 
-  suspend fun downloadOnlineBackground(option: OnlineAdhanBackgroundOption): Result<Pair<String, String>> =
+  suspend fun downloadOnlineBackground(
+    option: OnlineAdhanBackgroundOption,
+    isStillRunnable: () -> Boolean = { true },
+    onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    httpClient: okhttp3.OkHttpClient = QuranApiClient.okHttpClient,
+  ): Result<Pair<String, String>> =
     withContext(Dispatchers.IO) {
       runCatching {
         val dest = File(bgDir(), "online_${option.id}.jpg")
         if (!dest.exists() || dest.length() < 1024L) {
-          val temp = File(bgDir(), "online_${option.id}.tmp")
+          val partFile = File(bgDir(), "online_${option.id}.jpg.part")
           val targetUrl = option.thumbUrl.ifBlank { option.fullUrl }
-          val req = Request.Builder()
-            .url(targetUrl)
-            .header("User-Agent", "QabasatAndroid/1.0 (Islamic Prayer & Quran App)")
-            .build()
-          QuranApiClient.okHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("فشل تنزيل الصورة (${resp.code})")
-            val body = resp.body ?: error("بيانات الصورة فارغة")
-            body.byteStream().use { input ->
-              temp.outputStream().use { output ->
-                input.copyTo(output)
-              }
-            }
-          }
-          if (temp.length() < 1024L) {
-            temp.delete()
+          executeResumableImageDownload(
+            url = targetUrl,
+            partFile = partFile,
+            isStillRunnable = isStillRunnable,
+            onProgress = onProgress,
+            httpClient = httpClient,
+          )
+          if (partFile.length() < 1024L) {
+            partFile.delete()
             error("ملف الصورة غير مكتمل")
           }
           if (dest.exists()) dest.delete()
-          check(temp.renameTo(dest)) { "تعذر حفظ الصورة" }
+          check(partFile.renameTo(dest)) { "تعذر حفظ الصورة" }
+        } else {
+          onProgress(dest.length(), dest.length())
         }
         dest.absolutePath to option.titleAr
       }
     }
+
+  private suspend fun executeResumableImageDownload(
+    url: String,
+    partFile: File,
+    isStillRunnable: () -> Boolean,
+    onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    httpClient: okhttp3.OkHttpClient,
+  ) {
+    com.example.data.downloads.UnifiedHttpTransfer.downloadToPartFile(
+      url = url,
+      partFile = partFile,
+      httpClient = httpClient,
+      userAgent = "QabasatAndroid/1.0 (Islamic Prayer & Quran App)",
+      expectedMinBytes = 1024L,
+      isStillRunnable = isStillRunnable,
+      onProgress = onProgress,
+    )
+  }
 
   fun clearCustomBackgroundFiles() {
     runCatching {

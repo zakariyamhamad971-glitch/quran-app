@@ -746,6 +746,9 @@ class AudioDownloadManager internal constructor(
       }
     }
 
+    var completedBatchTitle: String? = null
+    var failedNotificationInfo: Pair<String, String>? = null
+
     stateMutex.withLock {
       activeItems.remove(item.key)
       activeJobs.remove(item.key)
@@ -765,13 +768,30 @@ class AudioDownloadManager internal constructor(
             )
             )
         }
+        val title = listOf(item.reciterName, item.surahName).filter { it.isNotBlank() }.joinToString(" • ")
+          .ifBlank { "تحميل التلاوات" }
+        failedNotificationInfo = title to msg
       }
       persistQueueLocked()
       if (!hasAnyWorkLocked()) {
+        if (runCompletedCount > 0 && failedNotificationInfo == null) {
+          completedBatchTitle = item.reciterName.ifBlank { item.surahName.ifBlank { "التلاوات" } }
+        }
         runTotalCount = 0
         runCompletedCount = 0
       }
       publishSummaryLocked()
+    }
+
+    failedNotificationInfo?.let { (title, msg) ->
+      runCatching {
+        com.example.data.downloads.DownloadNotificationHelper.showAudioFailed(appContext, title, msg)
+      }
+    }
+    completedBatchTitle?.let { title ->
+      runCatching {
+        com.example.data.downloads.DownloadNotificationHelper.showAudioCompleted(appContext, title)
+      }
     }
 
     dispatchIfPossible()
@@ -833,9 +853,10 @@ class AudioDownloadManager internal constructor(
         cleaned
       }
       persistQueueLocked()
-      _batchSummary.value = AudioBatchUiSummary(
-        lowStorageMessage = message,
-      )
+    }
+    runCatching {
+      val title = triggerItem.reciterName.ifBlank { triggerItem.surahName.ifBlank { "تحميل التلاوات" } }
+      com.example.data.downloads.DownloadNotificationHelper.showAudioFailed(appContext, title, message)
     }
     val currentJob = currentCoroutineContext()[Job]
     for (j in jobsToCancel) {
@@ -844,6 +865,9 @@ class AudioDownloadManager internal constructor(
     for ((rKey, sId) in itemsToClean) {
       cacheManager.deleteTempFile(rKey, sId)
     }
+    _batchSummary.value = AudioBatchUiSummary(
+      lowStorageMessage = message,
+    )
   }
 
   private fun hasAnyWorkLocked(): Boolean =

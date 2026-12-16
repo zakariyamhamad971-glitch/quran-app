@@ -1100,27 +1100,64 @@ class TafsirRegistryRepository(
     isStillRunnable: () -> Boolean = { true },
   ): ByteArray {
     partFile.parentFile?.mkdirs()
+    val metaFile = File(partFile.parentFile, "${partFile.name}.meta")
+    val savedMeta = if (metaFile.exists() && metaFile.isFile) {
+      runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()
+    } else {
+      null
+    }
+    if (savedMeta != null && savedMeta.optString("url", "").let { it.isNotBlank() && it != url }) {
+      partFile.delete()
+      metaFile.delete()
+    }
     val existingLen = if (partFile.exists() && partFile.isFile) partFile.length() else 0L
+    val prevEtag = savedMeta?.optString("etag", "").orEmpty()
+    val prevLastMod = savedMeta?.optString("lastModified", "").orEmpty()
+    val validatorToken = prevEtag.takeIf { it.isNotBlank() } ?: prevLastMod.takeIf { it.isNotBlank() }
+
     val reqBuilder = Request.Builder().url(url).get()
     if (existingLen > 0L) {
       reqBuilder.header("Range", "bytes=$existingLen-")
+      validatorToken?.let { reqBuilder.header("If-Range", it) }
     }
     return httpClient.newCall(reqBuilder.build()).execute().use { resp ->
       if (resp.code == 416 && existingLen > 0L) {
         partFile.delete()
+        metaFile.delete()
         return@use executeGetBytesWithRange(url, partFile, httpClient, isStillRunnable)
       }
       if (resp.code in listOf(403, 404, 410)) {
+        partFile.delete()
+        metaFile.delete()
         throw SegmentedHttpStatusException(resp.code, "الملف غير متوفر على الخادم (${resp.code})")
       }
       if (!resp.isSuccessful) {
         throw SegmentedHttpStatusException(resp.code, "HTTP ${resp.code}")
       }
+      val remoteEtag = resp.header("ETag").orEmpty().trim()
+      val remoteLastMod = resp.header("Last-Modified").orEmpty().trim()
+      val validatorOk = when {
+        prevEtag.isNotBlank() && remoteEtag.isNotBlank() -> prevEtag == remoteEtag
+        prevLastMod.isNotBlank() && remoteLastMod.isNotBlank() -> prevLastMod == remoteLastMod
+        else -> true
+      }
       val body = resp.body ?: throw IOException("بيانات فارغة")
-      val isResuming = resp.code == 206 && existingLen > 0L &&
+      val isResuming = resp.code == 206 && existingLen > 0L && validatorOk &&
         resp.header("Content-Range")?.trim()?.startsWith("bytes $existingLen-") == true
       if (!isResuming && partFile.exists()) {
         partFile.delete()
+      }
+      if (!isResuming || remoteEtag.isNotBlank() || remoteLastMod.isNotBlank()) {
+        runCatching {
+          metaFile.writeText(
+            JSONObject().apply {
+              put("url", url)
+              put("etag", remoteEtag)
+              put("lastModified", remoteLastMod)
+            }.toString(),
+            Charsets.UTF_8,
+          )
+        }
       }
       body.byteStream().use { input ->
         FileOutputStream(partFile, isResuming).use { output ->
@@ -1136,7 +1173,9 @@ class TafsirRegistryRepository(
           output.flush()
         }
       }
-      partFile.readBytes()
+      val bytes = partFile.readBytes()
+      metaFile.delete()
+      bytes
     }
   }
 

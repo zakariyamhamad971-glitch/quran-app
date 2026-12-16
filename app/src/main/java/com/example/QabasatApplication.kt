@@ -24,6 +24,7 @@ class QabasatApplication : Application() {
     Thread {
       runCatching {
         com.example.data.downloads.PersistentDownloadsBootScheduler.reschedulePendingDownloads(appCtx)
+        com.example.data.downloads.PersistentDownloadsBootScheduler.registerConnectivityRecoveryCallback(appCtx)
       }
     }.start()
   }

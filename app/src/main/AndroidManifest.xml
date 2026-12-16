@@ -104,6 +104,17 @@
             android:exported="false" />
 
         <receiver
+            android:name=".data.downloads.DownloadsRecoveryReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.DEVICE_STORAGE_OK" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".data.prayer.AdhanBootRescheduleReceiver"
             android:exported="true">
             <intent-filter>

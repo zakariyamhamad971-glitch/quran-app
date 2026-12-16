@@ -1,7 +1,12 @@
 package com.example.data.quran
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.work.WorkManager
+import com.example.data.downloads.DownloadNotificationHelper
+import com.example.data.downloads.InitialMushafSetupStore
+import com.example.data.downloads.InitialMushafSetupWorker
 import com.example.data.integrity.VerifiedDiskCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +111,7 @@ class MushafOfflineSetupManager(
   private val fontManager: PageFontManager,
   private val scope: CoroutineScope,
   private val includeTajweedFallbackOverride: Boolean? = null,
+  private val context: Context? = null,
 ) {
   private val shouldIncludeTajweedFallback: Boolean
     get() = includeTajweedFallbackOverride
@@ -153,23 +159,90 @@ class MushafOfflineSetupManager(
   val state: StateFlow<MushafSetupState> = _state.asStateFlow()
 
   private var setupJob: Job? = null
+  private var storeObserverJob: Job? = null
 
   fun markCompleted() {
     setupJob?.cancel()
     setupJob = null
+    storeObserverJob?.cancel()
+    storeObserverJob = null
+    context?.let {
+      runCatching { InitialMushafSetupStore.getInstance(it).markCompleted() }
+    }
     _state.value = MushafSetupState.Completed
   }
 
   fun startOrResume(onCompleted: suspend () -> Unit) {
     if (_state.value is MushafSetupState.Completed) return
+    val appCtx = context?.applicationContext
+    if (appCtx != null && isWorkManagerAvailable(appCtx)) {
+      startViaWorkManager(appCtx, replaceIfIdle = false, onCompleted = onCompleted)
+      return
+    }
     if (setupJob?.isActive == true) return
     launchSetup(onCompleted)
   }
 
   fun retry(onCompleted: suspend () -> Unit) {
     if (_state.value is MushafSetupState.Completed) return
+    val appCtx = context?.applicationContext
+    if (appCtx != null && isWorkManagerAvailable(appCtx)) {
+      startViaWorkManager(appCtx, replaceIfIdle = true, onCompleted = onCompleted)
+      return
+    }
     setupJob?.cancel()
     launchSetup(onCompleted)
+  }
+
+  fun pauseSetup() {
+    val appCtx = context?.applicationContext ?: return
+    val paused = InitialMushafSetupStore.getInstance(appCtx).pause() ?: return
+    runCatching {
+      WorkManager.getInstance(appCtx).cancelUniqueWork(InitialMushafSetupWorker.UNIQUE_WORK_NAME)
+    }
+    DownloadNotificationHelper.notifySetupUpdate(
+      context = appCtx,
+      progressPercent = paused.overallPercent,
+      detailText = "تم إيقاف التحميل مؤقتاً",
+      waitingForNetwork = false,
+      paused = true,
+    )
+  }
+
+  private fun isWorkManagerAvailable(appCtx: Context): Boolean =
+    runCatching { WorkManager.getInstance(appCtx) }.isSuccess
+
+  private fun startViaWorkManager(
+    appCtx: Context,
+    replaceIfIdle: Boolean,
+    onCompleted: suspend () -> Unit,
+  ) {
+    val store = InitialMushafSetupStore.getInstance(appCtx)
+    store.enqueue(includeTajweedFallback = shouldIncludeTajweedFallback)
+    InitialMushafSetupWorker.enqueue(appCtx, replaceIfIdle = replaceIfIdle)
+    if (storeObserverJob?.isActive == true) return
+    storeObserverJob = scope.launch {
+      store.taskState.collect { task ->
+        if (task == null) return@collect
+        if (task.completed) {
+          onCompleted()
+          _state.value = MushafSetupState.Completed
+        } else {
+          val err = when {
+            task.paused -> "تم إيقاف التحميل مؤقتاً."
+            task.waitingForNetwork -> "في انتظار الاتصال لاستئناف تجهيز المصحف تلقائياً..."
+            else -> task.errorMessage
+          }
+          _state.value = MushafSetupState.Required(
+            isScanningCache = task.isScanningCache,
+            isDownloading = task.isDownloading,
+            madinah = EditionDownloadProgress(task.madinahTotal, task.madinahCompleted),
+            tajweed = EditionDownloadProgress(task.tajweedTotal, task.tajweedCompleted),
+            errorMessage = err,
+          )
+        }
+      }
+    }
   }
 
   internal suspend fun inspectCachedProgress(): CacheScanResult = withContext(Dispatchers.IO) {
@@ -227,106 +300,115 @@ class MushafOfflineSetupManager(
         tajweed = prevRequired?.tajweed ?: EditionDownloadProgress(initialTajweedTotal, 0),
         errorMessage = null,
       )
-
-      val scan = try {
-        inspectCachedProgress()
-      } catch (cancel: CancellationException) {
-        throw cancel
-      } catch (t: Throwable) {
-        _state.value = MushafSetupState.Required(
-          isScanningCache = false,
-          isDownloading = false,
-          madinah = prevRequired?.madinah ?: EditionDownloadProgress(initialMadinahTotal, 0),
-          tajweed = prevRequired?.tajweed ?: EditionDownloadProgress(initialTajweedTotal, 0),
-          errorMessage = formatFriendlyError(t),
-        )
-        return@launch
-      }
-
-      val madinahCompletedCount = AtomicInteger(scan.madinahProgress.completedFiles)
-      val tajweedCompletedCount = AtomicInteger(scan.tajweedProgress.completedFiles)
-      val madinahTotal = scan.madinahProgress.totalFiles
-      val tajweedTotal = scan.tajweedProgress.totalFiles
-
-      val emitMutex = Mutex()
-      var lastEmitTimeMs = 0L
-
-      suspend fun publishProgress(force: Boolean = false) {
-        emitMutex.withLock {
-          val now = System.currentTimeMillis()
-          if (!force && (now - lastEmitTimeMs) < PROGRESS_EMIT_INTERVAL_MS) return@withLock
-          lastEmitTimeMs = now
-          _state.value = MushafSetupState.Required(
-            isScanningCache = false,
-            isDownloading = true,
-            madinah = EditionDownloadProgress(
-              totalFiles = madinahTotal,
-              completedFiles = madinahCompletedCount.get().coerceAtMost(madinahTotal),
-            ),
-            tajweed = EditionDownloadProgress(
-              totalFiles = tajweedTotal,
-              completedFiles = tajweedCompletedCount.get().coerceAtMost(tajweedTotal),
-            ),
-            errorMessage = null,
-          )
-        }
-      }
-
-      publishProgress(force = true)
-
       try {
-        if (scan.pendingMadinah.isNotEmpty()) {
-          downloadBatch(
-            tasks = scan.pendingMadinah,
-            onTaskDone = {
-              madinahCompletedCount.incrementAndGet()
-              publishProgress(force = false)
-            },
-          )
-          publishProgress(force = true)
-        }
-
-        if (scan.pendingTajweed.isNotEmpty()) {
-          downloadBatch(
-            tasks = scan.pendingTajweed,
-            onTaskDone = {
-              tajweedCompletedCount.incrementAndGet()
-              publishProgress(force = false)
-            },
-          )
-          publishProgress(force = true)
-        }
-
+        executeSetupSync(
+          isStillRunnable = { true },
+          onProgress = { isScanning, madinah, tajweed ->
+            _state.value = MushafSetupState.Required(
+              isScanningCache = isScanning,
+              isDownloading = true,
+              madinah = madinah,
+              tajweed = tajweed,
+              errorMessage = null,
+            )
+          },
+        )
         onCompleted()
         _state.value = MushafSetupState.Completed
       } catch (cancel: CancellationException) {
         throw cancel
       } catch (t: Throwable) {
+        val currentReq = _state.value as? MushafSetupState.Required
         _state.value = MushafSetupState.Required(
           isScanningCache = false,
           isDownloading = false,
-          madinah = EditionDownloadProgress(
-            totalFiles = madinahTotal,
-            completedFiles = madinahCompletedCount.get().coerceAtMost(madinahTotal),
-          ),
-          tajweed = EditionDownloadProgress(
-            totalFiles = tajweedTotal,
-            completedFiles = tajweedCompletedCount.get().coerceAtMost(tajweedTotal),
-          ),
+          madinah = currentReq?.madinah ?: EditionDownloadProgress(initialMadinahTotal, 0),
+          tajweed = currentReq?.tajweed ?: EditionDownloadProgress(initialTajweedTotal, 0),
           errorMessage = formatFriendlyError(t),
         )
       }
     }
   }
 
+  internal suspend fun executeSetupSync(
+    isStillRunnable: () -> Boolean,
+    onProgress: suspend (
+      isScanningCache: Boolean,
+      madinah: EditionDownloadProgress,
+      tajweed: EditionDownloadProgress,
+    ) -> Unit,
+  ) {
+    val scan = inspectCachedProgress()
+    val madinahCompletedCount = AtomicInteger(scan.madinahProgress.completedFiles)
+    val tajweedCompletedCount = AtomicInteger(scan.tajweedProgress.completedFiles)
+    val madinahTotal = scan.madinahProgress.totalFiles
+    val tajweedTotal = scan.tajweedProgress.totalFiles
+
+    val emitMutex = Mutex()
+    var lastEmitTimeMs = 0L
+
+    suspend fun publishProgress(force: Boolean = false) {
+      emitMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastEmitTimeMs) < PROGRESS_EMIT_INTERVAL_MS) return@withLock
+        lastEmitTimeMs = now
+        onProgress(
+          false,
+          EditionDownloadProgress(
+            totalFiles = madinahTotal,
+            completedFiles = madinahCompletedCount.get().coerceAtMost(madinahTotal),
+          ),
+          EditionDownloadProgress(
+            totalFiles = tajweedTotal,
+            completedFiles = tajweedCompletedCount.get().coerceAtMost(tajweedTotal),
+          ),
+        )
+      }
+    }
+
+    onProgress(
+      false,
+      EditionDownloadProgress(madinahTotal, madinahCompletedCount.get().coerceAtMost(madinahTotal)),
+      EditionDownloadProgress(tajweedTotal, tajweedCompletedCount.get().coerceAtMost(tajweedTotal)),
+    )
+
+    if (scan.pendingMadinah.isNotEmpty()) {
+      downloadBatch(
+        tasks = scan.pendingMadinah,
+        isStillRunnable = isStillRunnable,
+        onTaskDone = {
+          madinahCompletedCount.incrementAndGet()
+          publishProgress(force = false)
+        },
+      )
+      publishProgress(force = true)
+    }
+
+    if (!isStillRunnable()) throw CancellationException("Setup stopped")
+
+    if (scan.pendingTajweed.isNotEmpty()) {
+      downloadBatch(
+        tasks = scan.pendingTajweed,
+        isStillRunnable = isStillRunnable,
+        onTaskDone = {
+          tajweedCompletedCount.incrementAndGet()
+          publishProgress(force = false)
+        },
+      )
+      publishProgress(force = true)
+    }
+  }
+
   private suspend fun downloadBatch(
     tasks: List<SetupTask>,
+    isStillRunnable: () -> Boolean,
     onTaskDone: suspend () -> Unit,
   ) = withContext(Dispatchers.IO) {
     // Metadata tasks run first sequentially so Juz resolution (which fans out internal calls) doesn't contend with 6 workers
     val serialTasks = tasks.filter { it is SetupTask.Chapters || it is SetupTask.Basmalah || it is SetupTask.Juzs }
     for (task in serialTasks) {
-      executeWithRetry(task)
+      if (!isStillRunnable()) throw CancellationException("Setup stopped")
+      executeWithRetry(task, isStillRunnable)
       onTaskDone()
     }
 
@@ -338,7 +420,8 @@ class MushafOfflineSetupManager(
       parallelTasks.map { task ->
         async(Dispatchers.IO) {
           semaphore.withPermit {
-            executeWithRetry(task)
+            if (!isStillRunnable()) throw CancellationException("Setup stopped")
+            executeWithRetry(task, isStillRunnable)
             onTaskDone()
           }
         }
@@ -346,9 +429,13 @@ class MushafOfflineSetupManager(
     }
   }
 
-  private suspend fun executeWithRetry(task: SetupTask) {
+  private suspend fun executeWithRetry(
+    task: SetupTask,
+    isStillRunnable: () -> Boolean,
+  ) {
     var lastError: Throwable? = null
     for (attempt in 0..2) {
+      if (!isStillRunnable()) throw CancellationException("Setup stopped")
       try {
         executeSingleTask(task)
         return
@@ -428,7 +515,7 @@ class MushafOfflineSetupManager(
       t is ConnectException ||
       t is NoRouteToHostException
 
-  private fun formatFriendlyError(t: Throwable): String = when {
+  internal fun formatFriendlyError(t: Throwable): String = when {
     isNoNetworkError(t) ->
       "لا يوجد اتصال بالإنترنت. يرجى تفعيل الشبكة ثم الضغط على «إعادة المحاولة» لاستكمال التحميل من آخر ملف تم حفظه."
     t is SocketTimeoutException ->

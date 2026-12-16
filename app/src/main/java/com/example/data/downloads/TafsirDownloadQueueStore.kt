@@ -244,6 +244,40 @@ class TafsirDownloadQueueStore internal constructor(
     pausedIds
   }
 
+  fun resume(editionId: String): TafsirDownloadTask? = synchronized(lock) {
+    val prev = tasks[editionId] ?: return@synchronized null
+    val updated = prev.copy(
+      paused = false,
+      waitingForNetwork = false,
+      errorMessage = null,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    tasks[editionId] = updated
+    persistLocked()
+    publishLocked()
+    updated
+  }
+
+  fun resumeAllPaused(): Int = synchronized(lock) {
+    var count = 0
+    for ((id, task) in tasks) {
+      if (task.paused || task.errorMessage != null) {
+        tasks[id] = task.copy(
+          paused = false,
+          waitingForNetwork = false,
+          errorMessage = null,
+          updatedAtMs = System.currentTimeMillis(),
+        )
+        count++
+      }
+    }
+    if (count > 0) {
+      persistLocked()
+      publishLocked()
+    }
+    count
+  }
+
   fun cancel(editionId: String): TafsirDownloadTask? = synchronized(lock) {
     val removed = tasks.remove(editionId)
     if (activeRunningEditionId == editionId) {

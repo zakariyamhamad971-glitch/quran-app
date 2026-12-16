@@ -133,6 +133,7 @@ fun PrayerSoundConfigSheet(
   onApplyMuezzinToAllWithFajr: ((MuezzinGroup, AdhanRecordingItem) -> Unit)? = null,
   onTestAdhanNow: (PrayerAlarmConfig) -> Unit,
   onStopTestAdhan: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -192,6 +193,7 @@ fun PrayerSoundConfigSheet(
           }
         }
       },
+      onOpenDownloadsManager = onOpenDownloadsManager,
       onDismiss = { showMuadhinPicker = false },
     )
     return
@@ -434,6 +436,7 @@ fun AdhanAlarmsManagementSheet(
   onSelectHighLatitudeRule: (PrayerHighLatitudeRule) -> Unit = {},
   onAdjustMinutes: (PrayerType, Int) -> Unit = { _, _ -> },
   onResetAdjustments: () -> Unit = {},
+  onOpenDownloadsManager: (() -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -475,6 +478,7 @@ fun AdhanAlarmsManagementSheet(
         }
       },
       onDismiss = { showInternalMuadhinSheet = false },
+      onOpenDownloadsManager = onOpenDownloadsManager,
     )
     return
   }
@@ -550,6 +554,7 @@ fun AdhanAlarmsManagementSheet(
           onTestAdhanNow = onTestAdhanNow,
           onStopTestAdhan = onStopTestAdhan,
           onRepostNotification = onRepostNotification,
+          onOpenDownloadsManager = onOpenDownloadsManager,
         )
       }
     }
@@ -575,6 +580,7 @@ fun AdhanControlsSection(
   onTestAdhanNow: () -> Unit,
   onStopTestAdhan: () -> Unit,
   onRepostNotification: () -> Unit = {},
+  onOpenDownloadsManager: (() -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
@@ -1511,6 +1517,7 @@ fun AdhanControlsSection(
       currentPath = adhanSettings.backgroundImagePath,
       currentLabel = adhanSettings.backgroundLabel,
       onSelectBackground = onSelectBackground,
+      onOpenDownloadsManager = onOpenDownloadsManager,
       onDismiss = { showBgPicker = false },
     )
   }

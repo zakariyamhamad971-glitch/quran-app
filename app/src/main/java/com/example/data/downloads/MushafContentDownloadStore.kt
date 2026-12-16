@@ -226,17 +226,19 @@ class MushafContentDownloadStore internal constructor(
     next
   }
 
-  fun pause(id: String) = synchronized(lock) {
-    val prev = tasks[id] ?: return@synchronized
-    tasks[id] = prev.copy(
+  fun pause(id: String): MushafDownloadTask? = synchronized(lock) {
+    val prev = tasks[id] ?: return@synchronized null
+    val updated = prev.copy(
       paused = true,
       waitingForNetwork = false,
       errorMessage = null,
       updatedAtMs = System.currentTimeMillis(),
     )
+    tasks[id] = updated
     if (activeRunningMushafId == id) activeRunningMushafId = null
     persistLocked()
     publishLocked()
+    updated
   }
 
   fun pauseAllActive(): List<String> = synchronized(lock) {
@@ -259,6 +261,42 @@ class MushafContentDownloadStore internal constructor(
     }
     ids
   }
+
+  fun resume(id: String): MushafDownloadTask? = synchronized(lock) {
+    val prev = tasks[id] ?: return@synchronized null
+    val updated = prev.copy(
+      paused = false,
+      waitingForNetwork = false,
+      errorMessage = null,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    tasks[id] = updated
+    persistLocked()
+    publishLocked()
+    updated
+  }
+
+  fun resumeAllPaused(): Int = synchronized(lock) {
+    var count = 0
+    for ((id, task) in tasks) {
+      if (task.paused || task.errorMessage != null) {
+        tasks[id] = task.copy(
+          paused = false,
+          waitingForNetwork = false,
+          errorMessage = null,
+          updatedAtMs = System.currentTimeMillis(),
+        )
+        count++
+      }
+    }
+    if (count > 0) {
+      persistLocked()
+      publishLocked()
+    }
+    count
+  }
+
+  fun getTask(id: String): MushafDownloadTask? = synchronized(lock) { tasks[id] }
 
   fun cancel(id: String): MushafDownloadTask? = synchronized(lock) {
     val removed = tasks.remove(id)
@@ -310,14 +348,19 @@ class MushafContentDownloadStore internal constructor(
     totalBytes: Long,
   ) = synchronized(lock) {
     val prev = tasks[id] ?: return@synchronized
+    val clampedPct = progressPercent.coerceIn(0, 100)
+    val shouldPersist = clampedPct != prev.progressPercent && (clampedPct % 5 == 0 || clampedPct >= 99)
     tasks[id] = prev.copy(
       waitingForNetwork = false,
-      progressPercent = progressPercent.coerceIn(0, 100),
+      progressPercent = clampedPct,
       downloadedBytes = downloadedBytes,
       totalBytes = totalBytes,
       errorMessage = null,
       updatedAtMs = System.currentTimeMillis(),
     )
+    if (shouldPersist) {
+      persistLocked()
+    }
     publishLocked()
   }
 
@@ -328,6 +371,7 @@ class MushafContentDownloadStore internal constructor(
   ) = synchronized(lock) {
     val prev = tasks[id] ?: return@synchronized
     val pct = if (totalFiles > 0) ((completedFiles * 100) / totalFiles).coerceIn(0, 100) else 0
+    val shouldPersist = (completedFiles % 10 == 0) || completedFiles >= totalFiles || pct != prev.progressPercent && pct % 10 == 0
     tasks[id] = prev.copy(
       waitingForNetwork = false,
       progressPercent = pct,
@@ -336,6 +380,9 @@ class MushafContentDownloadStore internal constructor(
       errorMessage = null,
       updatedAtMs = System.currentTimeMillis(),
     )
+    if (shouldPersist) {
+      persistLocked()
+    }
     publishLocked()
   }
 

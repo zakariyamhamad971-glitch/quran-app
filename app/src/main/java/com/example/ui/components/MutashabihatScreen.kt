@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -75,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -82,12 +84,16 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import com.example.data.mutashabihat.AyahWordToken
 import com.example.data.mutashabihat.MutashabihatResult
 import com.example.data.mutashabihat.MutashabihatUiState
@@ -239,6 +245,7 @@ private fun MutashabihatReadyBody(
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
+  val quranFontFamily = rememberMutashabihatQuranFontFamily()
   val swipeThresholdPx = with(density) { 48.dp.toPx() }
   var cumulativeDragPx by remember(result.currentVerseKey) { mutableFloatStateOf(0f) }
 
@@ -294,6 +301,7 @@ private fun MutashabihatReadyBody(
     ) {
       CurrentAyahFixedHeader(
         result = currentResult,
+        quranFontFamily = quranFontFamily,
         isLandscape = isLandscape,
         onPrevious = {
           currentResult.previousAyah?.let { prev ->
@@ -361,6 +369,7 @@ private fun MutashabihatReadyBody(
           ) { item ->
             SimilarAyahCard(
               item = item,
+              quranFontFamily = quranFontFamily,
               onGoToAyah = {
                 onGoToReaderAyah(item.verseKey, item.pageNumber)
               },
@@ -378,6 +387,7 @@ private fun MutashabihatReadyBody(
 @Composable
 private fun CurrentAyahFixedHeader(
   result: MutashabihatResult,
+  quranFontFamily: FontFamily,
   isLandscape: Boolean,
   onPrevious: () -> Unit,
   onNext: () -> Unit,
@@ -533,9 +543,9 @@ private fun CurrentAyahFixedHeader(
           text = currentAyahAnnotated,
           onTextLayout = { textLayoutResult = it },
           style = MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = AmiriFontFamily,
+            fontFamily = quranFontFamily,
             fontSize = if (isLandscape) 18.sp else 20.sp,
-            lineHeight = if (isLandscape) 31.sp else 35.sp,
+            lineHeight = if (isLandscape) 40.sp else 44.sp,
           ),
           color = MaterialTheme.colorScheme.onSurface,
           textAlign = TextAlign.Start,
@@ -663,6 +673,7 @@ private fun CurrentAyahFixedHeader(
 @Composable
 private fun SimilarAyahCard(
   item: SimilarAyahEntry,
+  quranFontFamily: FontFamily,
   onGoToAyah: () -> Unit,
 ) {
   val highlightBg = MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f)
@@ -709,9 +720,9 @@ private fun SimilarAyahCard(
       Text(
         text = annotatedText,
         style = MaterialTheme.typography.bodyLarge.copy(
-          fontFamily = AmiriFontFamily,
+          fontFamily = quranFontFamily,
           fontSize = 20.sp,
-          lineHeight = 36.sp,
+          lineHeight = 44.sp,
         ),
         color = MaterialTheme.colorScheme.onSurface,
         textAlign = TextAlign.Start,
@@ -755,6 +766,7 @@ private fun SimilarAyahCard(
 }
 
 private val MIN_WORDS_FILTER_OPTIONS = listOf(
+  1 to "كلمة فأكثر",
   2 to "كلمتان فأكثر",
   3 to "٣ كلمات فأكثر",
   4 to "٤ كلمات فأكثر",
@@ -807,6 +819,21 @@ internal fun formatMutashabihatStatusLine(
   }
 }
 
+internal fun resolveMutashabihatQuranFontFamily(context: Context): FontFamily {
+  val loaded = runCatching { ResourcesCompat.getFont(context, R.font.amiri_quran) }.getOrNull()
+  return if (loaded != null) {
+    runCatching { FontFamily(Font(R.font.amiri_quran, FontWeight.Normal)) }.getOrDefault(AmiriFontFamily)
+  } else {
+    AmiriFontFamily
+  }
+}
+
+@Composable
+private fun rememberMutashabihatQuranFontFamily(): FontFamily {
+  val context = LocalContext.current
+  return remember(context) { resolveMutashabihatQuranFontFamily(context) }
+}
+
 internal fun buildMutashabihatHighlightedText(
   text: String,
   ranges: List<IntRange>,
@@ -820,11 +847,12 @@ internal fun buildMutashabihatHighlightedText(
     for (r in ranges) {
       val start = r.first.coerceIn(0, len - 1)
       val endExclusive = (r.last + 1).coerceIn(start + 1, len)
+      // Keep only color/background on whole-word spans (no weight change) so Arabic letter
+      // shaping and stacked Quranic marks join seamlessly across highlighted boundaries.
       addStyle(
         style = SpanStyle(
           background = highlightBg,
           color = highlightColor,
-          fontWeight = FontWeight.SemiBold,
         ),
         start = start,
         end = endExclusive,

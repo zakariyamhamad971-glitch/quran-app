@@ -6,6 +6,7 @@
     { "path": "layout_madinah_v2.json", "sha256": "2ad7ab0f1dcf22fc479f0a7823d487292f774beeaf83253c905648c1726ec7f7" },
     { "path": "layout_tajweed_v4.json", "sha256": "f20ae63bce13ef1b05dee90da6db28beef5906dcfad269846ca0afb5aa7e5ac3" },
     { "path": "res/font/surah_name_v4.ttf", "sha256": "026cfe8ac461531a7b1c8e4edd05ce3343f09e9c73447ff14c6bc93f3193d661" },
-    { "path": "res/font/quran_common.ttf", "sha256": "b2e2730fab97d87f87b95d66ad42ecfc03b94284ad598ac3fd1c670d9354dda2" }
+    { "path": "res/font/quran_common.ttf", "sha256": "b2e2730fab97d87f87b95d66ad42ecfc03b94284ad598ac3fd1c670d9354dda2" },
+    { "path": "res/font/amiri_quran.ttf", "sha256": "e2a47644762d16bdfb6d33e0d8db8c6ff30beae84150ef5a705316bbd829455c" }
   ]
 }

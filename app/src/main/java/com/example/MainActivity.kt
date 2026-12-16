@@ -32,14 +32,23 @@ data class WidgetNavRequest(
   val pageIndex: Int = 1,
   val appDestination: String? = null,
   val adhkarCategoryId: String? = null,
+  val updateApkPath: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
   companion object {
     const val EXTRA_APP_DESTINATION = "extra_app_destination"
     const val EXTRA_ADHKAR_CATEGORY_ID = "extra_adhkar_category_id"
+    const val EXTRA_UPDATE_APK_PATH = "extra_update_apk_path"
     const val DEST_KHATMA = "dest_khatma"
     const val DEST_ADHKAR_CATEGORY = "dest_adhkar_category"
+    const val DEST_TAFSIR_MANAGER = "dest_tafsir_manager"
+    const val DEST_MUSHAFS_MANAGER = "dest_mushafs_manager"
+    const val DEST_RECITER_DOWNLOADS = "dest_reciter_downloads"
+    const val DEST_APP_UPDATE_INSTALL = "dest_app_update_install"
+    const val DEST_ADHAN_SETTINGS = "dest_adhan_settings"
+    const val DEST_MUSHAF_SETUP = "dest_mushaf_setup"
+    const val DEST_DOWNLOADS_MANAGER = "dest_downloads_manager"
   }
 
   private val widgetNavRequestState = mutableStateOf<WidgetNavRequest?>(null)
@@ -121,6 +130,7 @@ class MainActivity : ComponentActivity() {
         openReader = false,
         appDestination = appDest,
         adhkarCategoryId = intent.getStringExtra(EXTRA_ADHKAR_CATEGORY_ID),
+        updateApkPath = intent.getStringExtra(EXTRA_UPDATE_APK_PATH),
       )
     }
     val action = intent.action

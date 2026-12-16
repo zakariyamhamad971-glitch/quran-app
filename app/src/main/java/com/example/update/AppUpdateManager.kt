@@ -8,16 +8,15 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.work.WorkManager
 import com.example.BuildConfig
+import com.example.data.downloads.DownloadNotificationHelper
 import com.example.data.quran.QuranApiClient
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +26,6 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -45,6 +43,8 @@ sealed interface AppUpdateState {
     val progressPercent: Int?,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
+    val isPaused: Boolean = false,
+    val waitingForNetwork: Boolean = false,
   ) : AppUpdateState
   data object PreparingInstall : AppUpdateState
   data class OpeningInstaller(val apkFile: File) : AppUpdateState
@@ -187,14 +187,60 @@ class AppUpdateManager(
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   }
 
+  private val store by lazy {
+    AppUpdateDownloadStore.getInstance(context)
+  }
+
   private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
   val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
   private var autoCheckJob: Job? = null
   private var checkJob: Job? = null
   private var downloadJob: Job? = null
+  private var storeObserverJob: Job? = null
   private var hasAutoChecked = false
   private var pendingInstallFile: File? = null
+
+  init {
+    storeObserverJob = scope.launch {
+      store.taskState.collect { task ->
+        if (task == null) {
+          if (_state.value is AppUpdateState.Downloading) {
+            _state.value = AppUpdateState.Idle
+          }
+          return@collect
+        }
+        val completedPath = task.completedApkPath
+        if (!completedPath.isNullOrBlank()) {
+          val file = File(completedPath)
+          if (file.exists() && isValidUpdateApk(file) && task.remoteBuildNumber > BuildConfig.BUILD_NUMBER) {
+            if (_state.value !is AppUpdateState.OpeningInstaller &&
+              _state.value !is AppUpdateState.NeedsInstallPermission
+            ) {
+              onVerifiedApkReady(file, task.remoteBuildNumber)
+            }
+          }
+          return@collect
+        }
+
+        val err = task.errorMessage
+        if (!err.isNullOrBlank()) {
+          _state.value = AppUpdateState.Error(err)
+          return@collect
+        }
+
+        if (task.paused || task.waitingForNetwork || task.isRunning || task.downloadedBytes > 0L) {
+          _state.value = AppUpdateState.Downloading(
+            progressPercent = if (task.progressPercent >= 0) task.progressPercent else null,
+            downloadedBytes = task.downloadedBytes,
+            totalBytes = task.totalBytes,
+            isPaused = task.paused,
+            waitingForNetwork = task.waitingForNetwork,
+          )
+        }
+      }
+    }
+  }
 
   /**
    * Silent startup update check on a background thread.
@@ -204,6 +250,7 @@ class AppUpdateManager(
     if (hasAutoChecked) return
     hasAutoChecked = true
     if (hasPendingInstallAwaitingPermission()) return
+    if (store.currentTask()?.let { it.isRunnable || it.paused } == true) return
     if (_state.value !is AppUpdateState.Idle) return
 
     autoCheckJob = scope.launch(Dispatchers.IO) {
@@ -307,22 +354,22 @@ class AppUpdateManager(
   }
 
   /**
-   * One-tap update flow:
+   * One-tap update flow backed by WorkManager + dataSync foreground service + HTTP Range resume:
    * 1. Reuses a previously downloaded & verified APK for the same build if already on disk.
-   * 2. Otherwise downloads with live percentage, verifies APK integrity, then immediately opens installer
-   *    (or opens Unknown Sources settings if permission is not granted yet and resumes automatically on return).
+   * 2. Otherwise persists the task to [AppUpdateDownloadStore] and schedules [AppUpdateDownloadWorker]
+   *    so the download survives app switching, closing, screen-off, and reboot, resuming from the same byte offset.
    */
   fun startDownloadAndInstall(update: AppUpdateState.UpdateAvailable) {
-    if (_state.value is AppUpdateState.Downloading ||
-      _state.value is AppUpdateState.PreparingInstall ||
+    if (_state.value is AppUpdateState.PreparingInstall ||
       _state.value is AppUpdateState.OpeningInstaller
     ) return
+    val curDl = _state.value as? AppUpdateState.Downloading
+    if (curDl != null && !curDl.isPaused) return
 
     downloadJob?.cancel()
     val updatesDir = File(context.filesDir, "updates")
     val targetFileName = buildTargetApkFileName(update.remoteBuildNumber, update.fileName)
     val targetFile = File(updatesDir, targetFileName)
-    val tempFile = File(updatesDir, "$targetFileName.part")
 
     _state.value = AppUpdateState.PreparingInstall
 
@@ -332,136 +379,78 @@ class AppUpdateManager(
       // Fast path: if already downloaded from an earlier attempt, verify and launch installer without re-downloading
       val existingValid = findCachedValidApk(targetFile, ::isValidUpdateApk)
       if (existingValid != null) {
+        store.clear()
         withContext(Dispatchers.Main) {
           onVerifiedApkReady(existingValid, update.remoteBuildNumber)
         }
         return@launch
       }
 
-      if (!hasActiveNetwork()) {
-        _state.value = AppUpdateState.Error("لا يوجد اتصال بالإنترنت")
-        return@launch
+      val persisted = store.enqueue(
+        remoteBuildNumber = update.remoteBuildNumber,
+        apkUrl = update.apkUrl,
+        fileName = update.fileName,
+        targetFileName = targetFileName,
+      )
+      val waitingNow = !hasActiveNetwork()
+      if (waitingNow) {
+        store.markWaitingForNetwork()
       }
 
-      _state.value = AppUpdateState.Downloading(progressPercent = 0)
+      _state.value = AppUpdateState.Downloading(
+        progressPercent = if (persisted.progressPercent >= 0) persisted.progressPercent else 0,
+        downloadedBytes = persisted.downloadedBytes,
+        totalBytes = persisted.totalBytes,
+        isPaused = false,
+        waitingForNetwork = waitingNow,
+      )
 
-      try {
-        if (targetFile.exists()) runCatching { targetFile.delete() }
-        updatesDir.listFiles()?.forEach { old ->
-          if (old.name != targetFile.name && old.name != tempFile.name) {
-            runCatching { old.delete() }
-          }
-        }
-        if (tempFile.exists()) runCatching { tempFile.delete() }
-
-        val request = Request.Builder()
-          .url(update.apkUrl)
-          .header("Accept", "application/octet-stream")
-          .header("User-Agent", "Qabasat-Android")
-          .build()
-
-        var downloaded = 0L
-        var expectedTotalBytes = -1L
-
-        QuranApiClient.okHttpClient.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) {
-            throw IllegalStateException("HTTP ${response.code}")
-          }
-          val body = response.body ?: throw IllegalStateException("Empty APK body")
-          expectedTotalBytes = body.contentLength()
-
-          body.byteStream().use { input ->
-            FileOutputStream(tempFile).use { output ->
-              val buffer = ByteArray(16 * 1024)
-              var lastEmitMs = 0L
-              var lastPercent = -1
-
-              while (true) {
-                ensureActive()
-                val read = input.read(buffer)
-                if (read == -1) break
-                output.write(buffer, 0, read)
-                downloaded += read
-
-                val now = SystemClock.elapsedRealtime()
-                val pct = if (expectedTotalBytes > 0L) {
-                  ((downloaded * 100L) / expectedTotalBytes).toInt().coerceIn(0, 99)
-                } else {
-                  null
-                }
-                if ((pct != null && pct != lastPercent && now - lastEmitMs >= 80L) ||
-                  now - lastEmitMs >= 200L
-                ) {
-                  lastEmitMs = now
-                  if (pct != null) lastPercent = pct
-                  _state.value = AppUpdateState.Downloading(
-                    progressPercent = pct,
-                    downloadedBytes = downloaded,
-                    totalBytes = expectedTotalBytes,
-                  )
-                }
-              }
-              output.flush()
-            }
-          }
-        }
-
-        // Transition immediately out of download percentage UI before verifying & launching installer
-        _state.value = AppUpdateState.PreparingInstall
-
-        if (expectedTotalBytes > 0L && downloaded != expectedTotalBytes) {
-          runCatching { tempFile.delete() }
-          _state.value = AppUpdateState.Error("اكتمل تنزيل التحديث بشكل غير مكتمل، يرجى المحاولة مرة أخرى")
-          return@launch
-        }
-
-        if (targetFile.exists()) runCatching { targetFile.delete() }
-        if (!tempFile.renameTo(targetFile) || !isValidUpdateApk(targetFile)) {
-          runCatching { tempFile.delete() }
-          runCatching { targetFile.delete() }
-          _state.value = AppUpdateState.Error("ملف التحديث تالف أو غير صالح للتثبيت")
-          return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-          onVerifiedApkReady(targetFile, update.remoteBuildNumber)
-        }
-      } catch (ce: CancellationException) {
-        runCatching { tempFile.delete() }
-        throw ce
-      } catch (_: UnknownHostException) {
-        runCatching { tempFile.delete() }
-        _state.value = AppUpdateState.Error("لا يوجد اتصال بالإنترنت")
-      } catch (_: ConnectException) {
-        runCatching { tempFile.delete() }
-        _state.value = AppUpdateState.Error("لا يوجد اتصال بالإنترنت")
-      } catch (_: SocketTimeoutException) {
-        runCatching { tempFile.delete() }
-        _state.value = AppUpdateState.Error("انتهت مهلة تحميل التحديث")
-      } catch (_: Exception) {
-        runCatching { tempFile.delete() }
-        _state.value = AppUpdateState.Error("فشل تحميل التحديث")
-      }
+      AppUpdateDownloadWorker.enqueue(context, replaceIfIdle = true)
     }
   }
 
-  private fun isValidUpdateApk(apkFile: File): Boolean {
-    if (!apkFile.exists() || !apkFile.isFile || apkFile.length() < MIN_APK_BYTES) return false
-    if (!hasZipMagicHeader(apkFile)) return false
-
-    return try {
-      val pm = context.packageManager
-      val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
-      } else {
-        @Suppress("DEPRECATION")
-        pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
-      }
-      pkgInfo != null && pkgInfo.packageName == context.packageName
-    } catch (_: Exception) {
-      false
+  fun pauseDownload() {
+    val paused = store.pause() ?: return
+    runCatching {
+      WorkManager.getInstance(context.applicationContext)
+        .cancelUniqueWork(AppUpdateDownloadWorker.UNIQUE_WORK_NAME)
     }
+    DownloadNotificationHelper.notifyAppUpdateProgress(
+      context = context,
+      title = "تحديث قبسات (${paused.fileName})",
+      progressPercent = paused.progressPercent,
+      downloadedBytes = paused.downloadedBytes,
+      totalBytes = paused.totalBytes,
+      waitingForNetwork = false,
+      paused = true,
+    )
+    _state.value = AppUpdateState.Downloading(
+      progressPercent = if (paused.progressPercent >= 0) paused.progressPercent else null,
+      downloadedBytes = paused.downloadedBytes,
+      totalBytes = paused.totalBytes,
+      isPaused = true,
+      waitingForNetwork = false,
+    )
   }
+
+  fun resumeDownload() {
+    val resumed = store.resume() ?: return
+    val waitingNow = !hasActiveNetwork()
+    if (waitingNow) {
+      store.markWaitingForNetwork()
+    }
+    _state.value = AppUpdateState.Downloading(
+      progressPercent = if (resumed.progressPercent >= 0) resumed.progressPercent else 0,
+      downloadedBytes = resumed.downloadedBytes,
+      totalBytes = resumed.totalBytes,
+      isPaused = false,
+      waitingForNetwork = waitingNow,
+    )
+    AppUpdateDownloadWorker.enqueue(context, replaceIfIdle = true)
+  }
+
+  private fun isValidUpdateApk(apkFile: File): Boolean =
+    AppUpdateDownloadWorker.defaultApkValidator(context, apkFile)
 
   private fun onVerifiedApkReady(apkFile: File, remoteBuildNumber: Int) {
     pendingInstallFile = apkFile
@@ -479,7 +468,17 @@ class AppUpdateManager(
   fun cancelDownload() {
     downloadJob?.cancel()
     downloadJob = null
-    if (_state.value is AppUpdateState.Downloading || _state.value is AppUpdateState.PreparingInstall) {
+    store.clear()
+    AppUpdateDownloadWorker.cleanupPartFiles(context)
+    runCatching {
+      WorkManager.getInstance(context.applicationContext)
+        .cancelUniqueWork(AppUpdateDownloadWorker.UNIQUE_WORK_NAME)
+    }
+    DownloadNotificationHelper.cancelAppUpdateNotification(context)
+    if (_state.value is AppUpdateState.Downloading ||
+      _state.value is AppUpdateState.PreparingInstall ||
+      _state.value is AppUpdateState.Error
+    ) {
       _state.value = AppUpdateState.Idle
     }
   }
@@ -502,6 +501,30 @@ class AppUpdateManager(
       clearPendingInstall()
       _state.value = AppUpdateState.Error("تعذر فتح إعدادات التثبيت")
     }
+  }
+
+  /**
+   * Called when tapping the update-complete notification to immediately verify the downloaded APK
+   * and open Android's system package installer (or request install permission if needed).
+   */
+  fun openReadyUpdateInstall(apkPathFromIntent: String? = null) {
+    val task = store.currentTask()
+    val candidatePath = apkPathFromIntent?.takeIf { it.isNotBlank() }
+      ?: task?.completedApkPath
+      ?: prefs.getString(KEY_PENDING_APK_PATH, null)
+    val build = task?.remoteBuildNumber ?: prefs.getInt(KEY_PENDING_BUILD, BuildConfig.BUILD_NUMBER + 1)
+    if (candidatePath.isNullOrBlank()) {
+      resumePendingInstallIfNeeded()
+      return
+    }
+    val file = File(candidatePath)
+    if (!file.exists() || !isValidUpdateApk(file)) {
+      store.clear()
+      clearPendingInstall()
+      _state.value = AppUpdateState.Error("ملف التحديث غير صالح أو غير موجود")
+      return
+    }
+    onVerifiedApkReady(file, build)
   }
 
   /**
@@ -540,6 +563,7 @@ class AppUpdateManager(
 
     if (!isValidUpdateApk(savedFile)) {
       runCatching { savedFile.delete() }
+      store.clear()
       clearPendingInstall()
       _state.value = AppUpdateState.Error("ملف التحديث تالف أو غير صالح للتثبيت")
       return
@@ -558,6 +582,7 @@ class AppUpdateManager(
     val hostContext: Context = activity ?: context
     try {
       if (!apkFile.exists() || !isValidUpdateApk(apkFile)) {
+        store.clear()
         clearPendingInstall()
         _state.value = AppUpdateState.Error("ملف التحديث غير صالح أو غير موجود")
         return
@@ -593,9 +618,11 @@ class AppUpdateManager(
       }
 
       hostContext.startActivity(installIntent)
+      store.clear()
       clearPendingInstall()
       _state.value = AppUpdateState.Idle
     } catch (_: Exception) {
+      store.clear()
       clearPendingInstall()
       _state.value = AppUpdateState.Error("تعذر تشغيل مثبت التحديث")
     }
@@ -606,6 +633,7 @@ class AppUpdateManager(
       cancelDownload()
       return
     }
+    store.clear()
     clearPendingInstall()
     _state.value = AppUpdateState.Idle
   }
@@ -645,5 +673,6 @@ class AppUpdateManager(
     autoCheckJob?.cancel()
     checkJob?.cancel()
     downloadJob?.cancel()
+    storeObserverJob?.cancel()
   }
 }

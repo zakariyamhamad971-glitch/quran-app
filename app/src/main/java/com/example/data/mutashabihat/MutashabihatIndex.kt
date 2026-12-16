@@ -36,10 +36,22 @@ class MutashabihatIndex private constructor(
   ): Int {
     val curIdx = verseKeyToIdx["$surahId:$ayahNumber"] ?: return 0
     val curWords = ayahWordIds[curIdx]
-    val clampedMin = minWords.coerceIn(2, 10)
-    if (curWords.size < clampedMin) return 0
+    if (curWords.isEmpty()) return 0
+    val effectiveMin = minOf(minWords.coerceIn(1, 10), curWords.size)
 
-    if (clampedMin == 2 && curWords.size == 2) {
+    if (effectiveMin == 1) {
+      if (curWords.size == 1) {
+        val posting = wordToAyahs[curWords[0]] ?: return 0
+        return if (Arrays.binarySearch(posting, curIdx) >= 0) {
+          (posting.size - 1).coerceAtLeast(0)
+        } else {
+          posting.size
+        }
+      }
+      return collectUnigramCandidateIndices(curIdx, curWords).size
+    }
+
+    if (effectiveMin == 2 && curWords.size == 2) {
       val posting = bigramToAyahs[packBigram(curWords[0], curWords[1])] ?: return 0
       return if (Arrays.binarySearch(posting, curIdx) >= 0) {
         (posting.size - 1).coerceAtLeast(0)
@@ -50,14 +62,14 @@ class MutashabihatIndex private constructor(
 
     val candidates = collectBigramCandidateIndices(curIdx, curWords)
     if (candidates.isEmpty()) return 0
-    if (clampedMin == 2) return candidates.size
+    if (effectiveMin == 2) return candidates.size
 
     var count = 0
     for (otherIdx in candidates) {
       val runs = MutashabihatTextHighlighter.findMaximalSharedTokenRuns(
         sourceWordIds = curWords,
         targetWordIds = ayahWordIds[otherIdx],
-        minRunLength = clampedMin,
+        minRunLength = effectiveMin,
       )
       if (runs.isNotEmpty()) count++
     }
@@ -85,7 +97,7 @@ class MutashabihatIndex private constructor(
         currentWordTokens = emptyList(),
         selectedWordRange = null,
         selectedPhraseDisplay = "",
-        minConsecutiveWords = minConsecutiveWords.coerceIn(2, 5),
+        minConsecutiveWords = minConsecutiveWords.coerceIn(1, 5),
         similarAyahs = emptyList(),
         previousAyah = computePreviousAyah(surahId, ayahNumber),
         nextAyah = computeNextAyah(surahId, ayahNumber),
@@ -96,7 +108,7 @@ class MutashabihatIndex private constructor(
     val curWords = ayahWordIds[curIdx]
     val curTokens = currentTokensByAyah[curIdx]
     val currentPage = pageNums[curIdx]
-    val clampedMin = minConsecutiveWords.coerceIn(2, 5)
+    val chosenMin = minConsecutiveWords.coerceIn(1, 5)
 
     if (selectedWordRange != null && curTokens.isNotEmpty()) {
       val maxTok = curTokens.lastIndex
@@ -123,20 +135,43 @@ class MutashabihatIndex private constructor(
         currentWordTokens = curTokens,
         selectedWordRange = validRange,
         selectedPhraseDisplay = selectedDisplay,
-        minConsecutiveWords = clampedMin,
+        minConsecutiveWords = chosenMin,
         similarAyahs = matches,
         previousAyah = computePreviousAyah(surahId, ayahNumber),
         nextAyah = computeNextAyah(surahId, ayahNumber),
       )
     }
 
-    val candidates = collectBigramCandidateIndices(curIdx, curWords)
+    if (curWords.isEmpty()) {
+      return MutashabihatResult(
+        currentVerseKey = currentKey,
+        surahId = surahId,
+        ayahNumber = ayahNumber,
+        surahName = currentSurahName,
+        currentPageNumber = currentPage,
+        currentAyahText = currentText,
+        currentWordTokens = curTokens,
+        selectedWordRange = null,
+        selectedPhraseDisplay = "",
+        minConsecutiveWords = chosenMin,
+        similarAyahs = emptyList(),
+        previousAyah = computePreviousAyah(surahId, ayahNumber),
+        nextAyah = computeNextAyah(surahId, ayahNumber),
+      )
+    }
+
+    val effectiveMin = minOf(chosenMin, curWords.size)
+    val candidates = if (effectiveMin == 1) {
+      collectUnigramCandidateIndices(curIdx, curWords)
+    } else {
+      collectBigramCandidateIndices(curIdx, curWords)
+    }
     val similarList = ArrayList<SimilarAyahEntry>(candidates.size.coerceAtMost(256))
     for (otherIdx in candidates) {
       val runs = MutashabihatTextHighlighter.findMaximalSharedTokenRuns(
         sourceWordIds = curWords,
         targetWordIds = ayahWordIds[otherIdx],
-        minRunLength = clampedMin,
+        minRunLength = effectiveMin,
       )
       if (runs.isEmpty()) continue
       val charRanges = MutashabihatTextHighlighter.tokenRunsToMergedCharRanges(
@@ -157,11 +192,46 @@ class MutashabihatIndex private constructor(
       currentWordTokens = curTokens,
       selectedWordRange = null,
       selectedPhraseDisplay = "",
-      minConsecutiveWords = clampedMin,
+      minConsecutiveWords = chosenMin,
       similarAyahs = similarList,
       previousAyah = computePreviousAyah(surahId, ayahNumber),
       nextAyah = computeNextAyah(surahId, ayahNumber),
     )
+  }
+
+  private fun collectUnigramCandidateIndices(curIdx: Int, curWords: IntArray): IntArray {
+    if (curWords.isEmpty()) return IntArray(0)
+    if (curWords.size == 1) {
+      val posting = wordToAyahs[curWords[0]] ?: return IntArray(0)
+      val selfPos = Arrays.binarySearch(posting, curIdx)
+      if (selfPos < 0) return posting
+      if (posting.size <= 1) return IntArray(0)
+      val filtered = IntArray(posting.size - 1)
+      if (selfPos > 0) System.arraycopy(posting, 0, filtered, 0, selfPos)
+      if (selfPos < posting.size - 1) {
+        System.arraycopy(posting, selfPos + 1, filtered, selfPos, posting.size - selfPos - 1)
+      }
+      return filtered
+    }
+
+    val seen = BooleanArray(verseKeys.size)
+    var count = 0
+    for (w in curWords) {
+      val posting = wordToAyahs[w] ?: continue
+      for (idx in posting) {
+        if (idx != curIdx && !seen[idx]) {
+          seen[idx] = true
+          count++
+        }
+      }
+    }
+    if (count == 0) return IntArray(0)
+    val sorted = IntArray(count)
+    var k = 0
+    for (idx in seen.indices) {
+      if (seen[idx]) sorted[k++] = idx
+    }
+    return sorted
   }
 
   private fun collectBigramCandidateIndices(curIdx: Int, curWords: IntArray): IntArray {

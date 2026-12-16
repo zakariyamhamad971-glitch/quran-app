@@ -1408,7 +1408,9 @@ class AdhanSoundRepository(private val context: Context) {
 
   suspend fun downloadRecording(
     recording: AdhanRecordingItem,
+    isStillRunnable: () -> Boolean = { true },
     onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    httpClient: okhttp3.OkHttpClient = QuranApiClient.okHttpClient,
   ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
       val dest = getLocalMuezzinAudioFile(recording.id)
@@ -1427,90 +1429,61 @@ class AdhanSoundRepository(private val context: Context) {
       val urls = listOf(recording.primaryUrl, recording.fallbackUrl).distinct()
 
       for (url in urls) {
+        if (!isStillRunnable()) throw kotlinx.coroutines.CancellationException("Download stopped")
         val attempt = runCatching {
           executeResumableDownload(
             url = url,
             partFile = partFile,
             expectedTotal = if (isM4a) 0L else recording.sizeBytes,
+            isStillRunnable = isStillRunnable,
             onProgress = onProgress,
+            httpClient = httpClient,
           )
           val validationError = validateDownloadedAudioFile(partFile, isM4a = isM4a)
           if (validationError != null) {
             partFile.delete()
-            error(validationError)
+            com.example.data.downloads.UnifiedHttpTransfer.cleanupPartMeta(partFile)
+            throw com.example.data.downloads.ChecksumValidationException(validationError)
           }
         }
         if (attempt.isSuccess) {
           if (dest.exists()) dest.delete()
           check(partFile.renameTo(dest)) { "تعذر حفظ ملف الأذان" }
+          com.example.data.downloads.UnifiedHttpTransfer.cleanupPartMeta(partFile)
           recordDownloadedMeta(recording)
           return@runCatching dest
         } else {
-          lastError = attempt.exceptionOrNull()
+          val err = attempt.exceptionOrNull()
+          if (err is kotlinx.coroutines.CancellationException) throw err
+          lastError = err
         }
       }
       throw lastError ?: IllegalStateException("تعذر تنزيل ملف الأذان")
     }
   }
 
-  private fun executeResumableDownload(
+  private suspend fun executeResumableDownload(
     url: String,
     partFile: File,
     expectedTotal: Long,
+    isStillRunnable: () -> Boolean,
     onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    httpClient: okhttp3.OkHttpClient = QuranApiClient.okHttpClient,
   ) {
-    val existingBytes = if (partFile.exists()) partFile.length() else 0L
-    val shouldResume = existingBytes > 0L && (expectedTotal <= 0L || existingBytes < expectedTotal)
-
-    val reqBuilder = Request.Builder()
-      .url(url)
-      .header("User-Agent", "Qabasat-Android")
-    if (shouldResume) {
-      reqBuilder.header("Range", "bytes=$existingBytes-")
-    }
-
-    QuranApiClient.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-      if (resp.code == 416 && shouldResume) {
-        partFile.delete()
-        executeResumableDownload(
-          url = url,
-          partFile = partFile,
-          expectedTotal = expectedTotal,
-          onProgress = onProgress,
-        )
-        return
-      }
-      if (!resp.isSuccessful && resp.code != 206) {
-        error("فشل التنزيل (${resp.code})")
-      }
-      val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-      if (contentType.contains("text/html") || contentType.contains("application/json")) {
-        error("الرابط لا يحتوي على ملف صوتي صالح")
-      }
-      val body = resp.body ?: error("بيانات الصوت فارغة")
-      val isAppend = resp.code == 206 && shouldResume
-      val baseOffset = if (isAppend) existingBytes else 0L
-      val totalBytes = when {
-        expectedTotal > 0L -> expectedTotal
-        body.contentLength() > 0L -> baseOffset + body.contentLength()
-        else -> 0L
-      }
-
-      onProgress(baseOffset, totalBytes)
-      body.byteStream().use { input ->
-        FileOutputStream(partFile, isAppend).use { output ->
-          val buffer = ByteArray(16 * 1024)
-          var written = baseOffset
-          var read: Int
-          while (input.read(buffer).also { read = it } != -1) {
-            output.write(buffer, 0, read)
-            written += read
-            onProgress(written, totalBytes)
-          }
-          output.flush()
-        }
-      }
-    }
+    com.example.data.downloads.UnifiedHttpTransfer.downloadToPartFile(
+      url = url,
+      partFile = partFile,
+      httpClient = httpClient,
+      userAgent = "Qabasat-Android",
+      expectedMinBytes = 4096L,
+      expectedTotalHintBytes = expectedTotal,
+      expectedContentTypeCheck = { ct ->
+        val low = ct.lowercase(Locale.ROOT)
+        !low.contains("text/html") && !low.contains("application/json")
+      },
+      isStillRunnable = isStillRunnable,
+      onProgress = onProgress,
+    )
   }
 
   suspend fun downloadMuezzinAudio(entry: AdhanSoundRegistryEntry): Result<File> {

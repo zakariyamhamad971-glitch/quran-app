@@ -63,7 +63,54 @@ class SegmentedDownloadEngine(
     val totalBytes: Long,
     val acceptRanges: Boolean,
     val contentType: String,
+    val etag: String,
+    val lastModified: String,
   )
+
+  private data class PartMeta(
+    val url: String,
+    val etag: String,
+    val lastModified: String,
+  ) {
+    fun validatorToken(): String? = etag.takeIf { it.isNotBlank() } ?: lastModified.takeIf { it.isNotBlank() }
+
+    fun matchesRemote(remoteEtag: String, remoteLastModified: String): Boolean {
+      if (etag.isNotBlank() && remoteEtag.isNotBlank()) {
+        return etag == remoteEtag
+      }
+      if (lastModified.isNotBlank() && remoteLastModified.isNotBlank()) {
+        return lastModified == remoteLastModified
+      }
+      return true
+    }
+  }
+
+  private fun readPartMeta(metaFile: File): PartMeta? {
+    if (!metaFile.exists() || !metaFile.isFile) return null
+    return runCatching {
+      val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+      PartMeta(
+        url = obj.optString("url", ""),
+        etag = obj.optString("etag", ""),
+        lastModified = obj.optString("lastModified", ""),
+      )
+    }.getOrNull()
+  }
+
+  private fun writePartMeta(metaFile: File, url: String, etag: String, lastModified: String) {
+    if (url.isBlank() && etag.isBlank() && lastModified.isBlank()) return
+    runCatching {
+      metaFile.parentFile?.mkdirs()
+      metaFile.writeText(
+        JSONObject().apply {
+          put("url", url)
+          put("etag", etag)
+          put("lastModified", lastModified)
+        }.toString(),
+        Charsets.UTF_8,
+      )
+    }
+  }
 
   suspend fun downloadToStaging(
     url: String,
@@ -72,10 +119,13 @@ class SegmentedDownloadEngine(
     requirePdfMagicHeader: Boolean = false,
     expectedContentTypeCheck: ((String) -> Boolean)? = null,
     onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+    skipHeadProbe: Boolean = false,
+    expectedSizeHintBytes: Long = -1L,
   ): SegmentedDownloadResult = withContext(Dispatchers.IO) {
     stagingFile.parentFile?.mkdirs()
 
-    val probe = probeRemoteMetadata(url)
+    val shouldSkipProbe = skipHeadProbe || (expectedSizeHintBytes in 1L until (2L * 1024L * 1024L))
+    val probe = if (shouldSkipProbe) null else probeRemoteMetadata(url)
     if (probe != null && expectedContentTypeCheck != null && probe.contentType.isNotBlank()) {
       if (!expectedContentTypeCheck(probe.contentType)) {
         throw SegmentedHttpStatusException(200, "نوع الملف غير متوافق")
@@ -93,6 +143,8 @@ class SegmentedDownloadEngine(
         url = url,
         stagingFile = stagingFile,
         totalBytes = totalKnown,
+        probeEtag = probe?.etag.orEmpty(),
+        probeLastModified = probe?.lastModified.orEmpty(),
         requirePdfMagicHeader = requirePdfMagicHeader,
         onProgress = onProgress,
       )
@@ -122,7 +174,15 @@ class SegmentedDownloadEngine(
           ?.lowercase(Locale.ROOT)
           ?.contains("bytes") == true
         val contentType = resp.header("Content-Type").orEmpty()
-        ProbeResult(totalBytes = len, acceptRanges = acceptRanges, contentType = contentType)
+        val etag = resp.header("ETag").orEmpty().trim()
+        val lastModified = resp.header("Last-Modified").orEmpty().trim()
+        ProbeResult(
+          totalBytes = len,
+          acceptRanges = acceptRanges,
+          contentType = contentType,
+          etag = etag,
+          lastModified = lastModified,
+        )
       }
     }.getOrElse { err ->
       if (err is SegmentedHttpStatusException) throw err
@@ -134,18 +194,36 @@ class SegmentedDownloadEngine(
     url: String,
     stagingFile: File,
     totalBytes: Long,
+    probeEtag: String,
+    probeLastModified: String,
     requirePdfMagicHeader: Boolean,
     onProgress: ((Long, Long) -> Unit)?,
   ): SegmentedDownloadResult {
     val segDir = File(stagingFile.parentFile, "${stagingFile.name}.segs")
     val metaFile = File(segDir, "meta.json")
     val partFile = File(stagingFile.parentFile, "${stagingFile.name}.part")
+    val partMetaFile = File(stagingFile.parentFile, "${stagingFile.name}.part.meta")
     if (partFile.exists()) partFile.delete()
+    if (partMetaFile.exists()) partMetaFile.delete()
 
-    val sameMeta = segDir.isDirectory && runCatching {
-      val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
-      obj.optString("url") == url && obj.optLong("totalBytes", -1L) == totalBytes
-    }.getOrDefault(false)
+    val savedMeta = if (segDir.isDirectory && metaFile.exists()) {
+      runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()
+    } else {
+      null
+    }
+    val sameValidator = savedMeta != null && run {
+      val prevEtag = savedMeta.optString("etag", "")
+      val prevLastMod = savedMeta.optString("lastModified", "")
+      when {
+        prevEtag.isNotBlank() && probeEtag.isNotBlank() -> prevEtag == probeEtag
+        prevLastMod.isNotBlank() && probeLastModified.isNotBlank() -> prevLastMod == probeLastModified
+        else -> true
+      }
+    }
+    val sameMeta = savedMeta != null &&
+      savedMeta.optString("url") == url &&
+      savedMeta.optLong("totalBytes", -1L) == totalBytes &&
+      sameValidator
 
     if (!sameMeta && segDir.exists()) {
       segDir.deleteRecursively()
@@ -156,10 +234,14 @@ class SegmentedDownloadEngine(
         JSONObject().apply {
           put("url", url)
           put("totalBytes", totalBytes)
+          put("etag", probeEtag)
+          put("lastModified", probeLastModified)
         }.toString(),
         Charsets.UTF_8,
       )
     }
+
+    val validatorHeader = probeEtag.takeIf { it.isNotBlank() } ?: probeLastModified.takeIf { it.isNotBlank() }
 
     val initialPlan = DownloadSegmentPlanner.planSegments(totalBytes = totalBytes, acceptRanges = true)
     val existingByIndex = HashMap<Int, Long>(initialPlan.size)
@@ -205,17 +287,24 @@ class SegmentedDownloadEngine(
             if (seg.isComplete) return@async
             val segPartFile = File(segDir, "seg_${seg.index}.part")
             val resumeStart = DownloadSegmentPlanner.adjustResumeByte(seg)
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
               .url(url)
               .header("Range", "bytes=$resumeStart-${seg.endByte}")
-              .build()
+            if (resumeStart > 0L && validatorHeader != null) {
+              reqBuilder.header("If-Range", validatorHeader)
+            }
 
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
               coroutineContext.ensureActive()
               if (resp.code in listOf(403, 404, 410)) {
                 throw SegmentedHttpStatusException(resp.code, "الملف غير متوفر على الخادم (${resp.code})")
               }
               if (resp.code != 206 && !(resumeStart == 0L && resp.isSuccessful)) {
+                if (resp.code == 200 && resumeStart > 0L) {
+                  // Server rejected Range/If-Range and returned full content -> reset this file cleanly
+                  segDir.deleteRecursively()
+                  throw IOException("تغيرت نسخة الملف على الخادم، سيتم البدء من جديد")
+                }
                 throw IOException("فشل تحميل الجزء ${seg.index} (HTTP ${resp.code})")
               }
               val body = resp.body ?: throw IOException("استجابة فارغة للجزء ${seg.index}")
@@ -335,21 +424,32 @@ class SegmentedDownloadEngine(
     onProgress: ((Long, Long) -> Unit)?,
   ): SegmentedDownloadResult {
     val partFile = File(stagingFile.parentFile, "${stagingFile.name}.part")
+    val partMetaFile = File(stagingFile.parentFile, "${stagingFile.name}.part.meta")
+    val existingMeta = readPartMeta(partMetaFile)
+    if (existingMeta != null && existingMeta.url.isNotBlank() && existingMeta.url != url) {
+      partFile.delete()
+      partMetaFile.delete()
+    }
     val existingLen = if (partFile.exists() && partFile.isFile) partFile.length() else 0L
 
     val reqBuilder = Request.Builder().url(url)
     if (existingLen > 0L) {
       reqBuilder.header("Range", "bytes=$existingLen-")
+      existingMeta?.validatorToken()?.let { token ->
+        reqBuilder.header("If-Range", token)
+      }
     }
 
     return httpClient.newCall(reqBuilder.build()).execute().use { resp ->
       coroutineContext.ensureActive()
       if (resp.code == 416 && existingLen > 0L) {
         partFile.delete()
+        partMetaFile.delete()
         throw IOException("إعادة ضبط نطاق التحميل المؤقت")
       }
       if (resp.code in listOf(403, 404, 410)) {
         partFile.delete()
+        partMetaFile.delete()
         throw SegmentedHttpStatusException(resp.code, "الملف غير متوفر على الخادم (${resp.code})")
       }
       if (!resp.isSuccessful) {
@@ -358,11 +458,16 @@ class SegmentedDownloadEngine(
       val contentType = resp.header("Content-Type").orEmpty()
       if (expectedContentTypeCheck != null && contentType.isNotBlank() && !expectedContentTypeCheck(contentType)) {
         partFile.delete()
+        partMetaFile.delete()
         throw SegmentedHttpStatusException(resp.code, "نوع الملف غير متوافق")
       }
 
+      val remoteEtag = resp.header("ETag").orEmpty().trim()
+      val remoteLastModified = resp.header("Last-Modified").orEmpty().trim()
+      val validatorMatches = existingMeta?.matchesRemote(remoteEtag, remoteLastModified) ?: true
+
       val body = resp.body ?: throw IOException("البيانات المستلمة فارغة")
-      val isResuming = resp.code == 206 && existingLen > 0L &&
+      val isResuming = resp.code == 206 && existingLen > 0L && validatorMatches &&
         resp.header("Content-Range")?.trim()?.startsWith("bytes $existingLen-") == true
 
       val bodyLen = body.contentLength()
@@ -378,6 +483,9 @@ class SegmentedDownloadEngine(
 
       if (!isResuming && partFile.exists()) {
         partFile.delete()
+      }
+      if (!isResuming || (remoteEtag.isNotBlank() || remoteLastModified.isNotBlank())) {
+        writePartMeta(partMetaFile, url, remoteEtag, remoteLastModified)
       }
 
       val digest = MessageDigest.getInstance("SHA-256")
@@ -436,10 +544,12 @@ class SegmentedDownloadEngine(
 
       if (downloaded < expectedMinBytes || (totalBytes > 0L && downloaded != totalBytes)) {
         partFile.delete()
+        partMetaFile.delete()
         throw IOException("اكتمل التنزيل بحجم غير مكتمل ($downloaded/$totalBytes)")
       }
       if (requirePdfMagicHeader && !isPdfMagicBytes(magicBuf, magicCount)) {
         partFile.delete()
+        partMetaFile.delete()
         throw IOException("تعذر التحقق من سلامة ملف المصحف")
       }
 
@@ -448,6 +558,7 @@ class SegmentedDownloadEngine(
         partFile.copyTo(stagingFile, overwrite = true)
         partFile.delete()
       }
+      partMetaFile.delete()
 
       SegmentedDownloadResult(
         file = stagingFile,

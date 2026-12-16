@@ -2,7 +2,9 @@ package com.example.data.quran
 
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.Retrofit
@@ -115,11 +117,38 @@ object QuranApiClient {
     .addLast(KotlinJsonAdapterFactory())
     .build()
 
+  private val sharedConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
+
   val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+    .connectionPool(sharedConnectionPool)
+    .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+    .retryOnConnectionFailure(true)
     .connectTimeout(20, TimeUnit.SECONDS)
     .readTimeout(30, TimeUnit.SECONDS)
     .writeTimeout(20, TimeUnit.SECONDS)
     .build()
+
+  /**
+   * Returns a shared-pool client tuned for network health:
+   * - level 0: default timeouts (fast cellular/Wi-Fi)
+   * - level 1: moderate timeouts (slow/jittery cellular)
+   * - level >= 2: gentle timeouts (weak/unstable connection)
+   */
+  fun adaptiveHttpClient(degradedLevel: Int): OkHttpClient {
+    return when {
+      degradedLevel <= 0 -> okHttpClient
+      degradedLevel == 1 -> okHttpClient.newBuilder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+      else -> okHttpClient.newBuilder()
+        .connectTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .build()
+    }
+  }
 
   val quranComApi: QuranComApi = Retrofit.Builder()
     .baseUrl("https://api.quran.com/api/v4/")

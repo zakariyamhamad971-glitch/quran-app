@@ -37,16 +37,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,6 +69,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.AudioBatchUiSummary
 import com.example.data.audio.AudioCacheManager
 import com.example.data.audio.AudioRepository
@@ -87,6 +93,10 @@ import com.example.data.audio.ReciterStorageSummary
 import com.example.data.audio.SurahDownloadStatus
 import com.example.data.audio.SurahTransferState
 import com.example.data.audio.VerifiedReciter
+import com.example.data.downloads.UnifiedDownloadKind
+import com.example.data.downloads.UnifiedDownloadPayloadCodec
+import com.example.data.downloads.UnifiedDownloadQueueStore
+import com.example.data.downloads.UnifiedDownloadStatus
 import com.example.data.pdf.PdfMushafEntry
 import com.example.data.quran.SurahMeta
 import com.example.data.storage.StorageCategory
@@ -250,6 +260,7 @@ fun FullReciterManagerScreen(
   onDeleteAllForReciter: (VerifiedReciter) -> Unit,
   onDismissLowStorageMessage: () -> Unit,
   onClose: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   pdfMushafs: List<PdfMushafEntry> = emptyList(),
   recitersLoading: Boolean = false,
   recitersError: String? = null,
@@ -311,6 +322,7 @@ fun FullReciterManagerScreen(
           )
         },
         onClose = onClose,
+        onOpenDownloadsManager = onOpenDownloadsManager,
         storageState = storageState,
         selectedTargetOverride = selectedTargetOverride,
         onSelectTargetOverride = { chosen ->
@@ -340,6 +352,9 @@ fun FullReciterManagerScreen(
           )
         },
         onBack = { currentDest = ReciterNavDestination.PageARiwayatList },
+        onOpenDownloadsManager = onOpenDownloadsManager,
+        storageState = storageState,
+        selectedTargetOverride = selectedTargetOverride,
         modifier = modifier,
       )
     }
@@ -375,6 +390,7 @@ fun FullReciterManagerScreen(
           onBack = {
             currentDest = ReciterNavDestination.PageBRiwayaReciters(dest.riwayaId, dest.riwayaName)
           },
+          onOpenDownloadsManager = onOpenDownloadsManager,
           storageState = storageState,
           selectedTargetOverride = selectedTargetOverride,
           onSelectTargetOverride = { chosen ->
@@ -405,6 +421,7 @@ private fun PageARiwayatListScreen(
   onRetryLoadReciters: () -> Unit,
   onSelectRiwaya: (RiwayaUiGroup) -> Unit,
   onClose: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   storageState: StorageSettingsUiState = StorageSettingsUiState(),
   selectedTargetOverride: StorageTarget? = null,
   onSelectTargetOverride: (StorageTarget?) -> Unit = {},
@@ -466,7 +483,7 @@ private fun PageARiwayatListScreen(
               )
             }
             Spacer(Modifier.width(8.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "إدارة القراء",
                 style = MaterialTheme.typography.titleLarge.copy(fontFamily = AmiriFontFamily),
@@ -478,6 +495,18 @@ private fun PageARiwayatListScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+            }
+            if (onOpenDownloadsManager != null) {
+              TextButton(
+                onClick = onOpenDownloadsManager,
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("reciters_page_a_open_downloads_button"),
+              ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("التحميلات")
+              }
             }
           }
         }
@@ -558,6 +587,25 @@ private fun PageARiwayatListScreen(
                   UnavailableStorageNoticeBanner(
                     onReselectFolder = { showUnavailableReselectPicker = true },
                     onRetryDownload = onRetryLoadReciters,
+                  )
+                }
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalAlignment = Alignment.Top,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp).padding(top = 2.dp),
+                  )
+                  Text(
+                    text = "تستمر التحميلات في الخلفية وبعد إغلاق التطبيق أو إعادة تشغيل الجهاز. ملاحظة: اختيار «إيقاف إجباري» من إعدادات النظام يوقف جميع مهام الخلفية مؤقتاً حتى تفتح التطبيق مرة أخرى.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
               }
@@ -677,10 +725,28 @@ private fun PageBRiwayaRecitersScreen(
   reciterSummaries: Map<String, ReciterStorageSummary>,
   onSelectReciter: (VerifiedReciter) -> Unit,
   onBack: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
+  storageState: StorageSettingsUiState = StorageSettingsUiState(),
+  selectedTargetOverride: StorageTarget? = null,
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
+  val context = LocalContext.current
+  val appCtx = remember(context) { context.applicationContext }
+  val unifiedStore = remember(appCtx) { UnifiedDownloadQueueStore.getInstance(appCtx) }
+  val unifiedItems by unifiedStore.itemsState.collectAsStateWithLifecycle()
+  val unifiedReciterByKey = remember(unifiedItems) {
+    unifiedItems
+      .filter { it.kind == UnifiedDownloadKind.RECITER }
+      .associateBy { it.id.removePrefix("${UnifiedDownloadKind.RECITER.key}:") }
+  }
   var searchQuery by rememberSaveable { mutableStateOf("") }
+  var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+  val selectedReciterKeys = remember { mutableStateMapOf<String, Boolean>() }
+  val coordinator = rememberUnifiedBatchCoordinator {
+    isSelectionMode = false
+    selectedReciterKeys.clear()
+  }
 
   val sortedReciters = remember(reciters) {
     reciters.sortedBy { AudioRepository.normalizeArabicForSearch(it.displayName) }
@@ -696,6 +762,20 @@ private fun PageBRiwayaRecitersScreen(
           AudioRepository.normalizeArabicForSearch(r.requestedName).contains(q)
       }
     }
+  }
+
+  val selectableReciters = remember(filteredReciters, reciterSummaries, unifiedReciterByKey) {
+    filteredReciters.filter { r ->
+      val downloadedCount = reciterSummaries[r.key]?.downloadedCount ?: 0
+      val uStatus = unifiedReciterByKey[r.key]?.status
+      r.isPlayable &&
+        !r.serverUrl.isNullOrBlank() &&
+        downloadedCount < r.availableSurahs.size &&
+        (uStatus == null || uStatus == UnifiedDownloadStatus.FAILED)
+    }
+  }
+  val selectedReciters = remember(selectableReciters, selectedReciterKeys.toMap()) {
+    selectableReciters.filter { selectedReciterKeys[it.key] == true }
   }
 
   Surface(
@@ -743,19 +823,56 @@ private fun PageBRiwayaRecitersScreen(
                   tint = MaterialTheme.colorScheme.primary,
                 )
               }
-              Spacer(Modifier.width(8.dp))
-              Column {
+              Spacer(Modifier.width(4.dp))
+              Column(modifier = Modifier.weight(1f)) {
                 Text(
                   text = riwayaName,
                   style = MaterialTheme.typography.titleLarge.copy(fontFamily = AmiriFontFamily),
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                   text = "${toArabicDigits(reciters.size)} قارئ متوفر",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+              }
+              if (selectableReciters.isNotEmpty() || isSelectionMode) {
+                TextButton(
+                  onClick = {
+                    if (isSelectionMode) {
+                      isSelectionMode = false
+                      selectedReciterKeys.clear()
+                    } else {
+                      isSelectionMode = true
+                    }
+                  },
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("reciters_page_b_multi_select_toggle"),
+                ) {
+                  Icon(
+                    imageVector = if (isSelectionMode) Icons.Filled.Close else Icons.Filled.SelectAll,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(Modifier.width(4.dp))
+                  Text(if (isSelectionMode) "إلغاء" else "تحديد متعدد")
+                }
+              }
+              if (onOpenDownloadsManager != null) {
+                TextButton(
+                  onClick = onOpenDownloadsManager,
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("reciters_page_b_open_downloads_button"),
+                ) {
+                  Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("التحميلات")
+                }
               }
             }
 
@@ -785,6 +902,12 @@ private fun PageBRiwayaRecitersScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
+        DownloadEnqueuedBanner(
+          message = coordinator.enqueuedBannerMessage,
+          onOpenDownloadsManager = onOpenDownloadsManager,
+          onDismiss = { coordinator.enqueuedBannerMessage = null },
+        )
+
         if (filteredReciters.isEmpty()) {
           Box(
             modifier = Modifier
@@ -805,7 +928,7 @@ private fun PageBRiwayaRecitersScreen(
             modifier = Modifier
               .fillMaxWidth()
               .weight(1f)
-              .windowInsetsPadding(WindowInsets.navigationBars)
+              .then(if (isSelectionMode) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
               .testTag("reciters_page_b_list"),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -817,17 +940,43 @@ private fun PageBRiwayaRecitersScreen(
               val summary = reciterSummaries[reciter.key]
               val downloadedCount = summary?.downloadedCount ?: 0
               val totalBytes = summary?.totalBytes ?: 0L
+              val unifiedItem = unifiedReciterByKey[reciter.key]
+              val uStatus = unifiedItem?.status
+              val isSelectable = reciter.isPlayable &&
+                !reciter.serverUrl.isNullOrBlank() &&
+                downloadedCount < reciter.availableSurahs.size &&
+                (uStatus == null || uStatus == UnifiedDownloadStatus.FAILED)
+              val isChecked = selectedReciterKeys[reciter.key] == true
 
-              val subtitle = if (downloadedCount == 0) {
-                "لم يتم تحميل سور بعد"
-              } else {
-                "${toArabicDigits(downloadedCount)} من ${toArabicDigits(reciter.availableSurahs.size)} محملة • ${AudioCacheManager.formatBytesArabic(totalBytes)}"
+              val subtitle = when {
+                uStatus != null && !uStatus.isTerminal ->
+                  "${uStatus.labelAr} (${toArabicDigits(unifiedItem.completedSubItems)} من ${toArabicDigits(unifiedItem.totalSubItems)} سورة • ${unifiedItem.progressPercent}%)"
+                uStatus == UnifiedDownloadStatus.FAILED ->
+                  "فشل التحميل • ${unifiedItem.failureReason.ifBlank { "يمكن إعادة المحاولة" }}"
+                downloadedCount == 0 -> "لم يتم تحميل سور بعد"
+                else -> "${toArabicDigits(downloadedCount)} من ${toArabicDigits(reciter.availableSurahs.size)} محملة • ${AudioCacheManager.formatBytesArabic(totalBytes)}"
               }
 
               Surface(
-                onClick = { onSelectReciter(reciter) },
+                onClick = {
+                  if (isSelectionMode) {
+                    if (isSelectable) selectedReciterKeys[reciter.key] = !isChecked
+                  } else {
+                    onSelectReciter(reciter)
+                  }
+                },
+                enabled = if (isSelectionMode) isSelectable else true,
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                color = if (isSelectionMode && isChecked) {
+                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                  MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                },
+                border = if (isSelectionMode && isChecked) {
+                  BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                } else {
+                  null
+                },
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("reciter_row_${reciter.key}"),
@@ -839,6 +988,17 @@ private fun PageBRiwayaRecitersScreen(
                   horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
+                  if (isSelectionMode) {
+                    Checkbox(
+                      checked = isChecked,
+                      onCheckedChange = { if (isSelectable) selectedReciterKeys[reciter.key] = !isChecked },
+                      enabled = isSelectable,
+                      modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("reciter_checkbox_${reciter.key}"),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                  }
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
                       text = reciter.displayName,
@@ -850,7 +1010,11 @@ private fun PageBRiwayaRecitersScreen(
                     Text(
                       text = subtitle,
                       style = MaterialTheme.typography.bodySmall,
-                      color = if (downloadedCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                      color = when {
+                        uStatus == UnifiedDownloadStatus.FAILED -> MaterialTheme.colorScheme.error
+                        downloadedCount > 0 || (uStatus != null && !uStatus.isTerminal) -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                      },
                     )
                   }
 
@@ -864,9 +1028,41 @@ private fun PageBRiwayaRecitersScreen(
             }
           }
         }
+
+        if (isSelectionMode) {
+          DownloadSelectionBottomBar(
+            selectedCount = selectedReciters.size,
+            allSelectableCount = selectableReciters.size,
+            totalKnownSizes = List(selectedReciters.size) { -1L },
+            onToggleSelectAll = {
+              val allSel = selectableReciters.isNotEmpty() && selectedReciters.size >= selectableReciters.size
+              if (allSel) {
+                selectedReciterKeys.clear()
+              } else {
+                selectableReciters.forEach { selectedReciterKeys[it.key] = true }
+              }
+            },
+            onClearSelection = {
+              isSelectionMode = false
+              selectedReciterKeys.clear()
+            },
+            onConfirmDownload = {
+              val target = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.RECITERS)
+              val batch = selectedReciters.map { rec ->
+                UnifiedDownloadPayloadCodec.buildReciterItem(rec, target)
+              }
+              coordinator.submitBatch(batch)
+            },
+          )
+        }
       }
     }
   }
+
+  UnifiedBatchCoordinatorDialogs(
+    coordinator = coordinator,
+    onOpenDownloadsManager = onOpenDownloadsManager,
+  )
 }
 
 // -------------------------------------------------------------
@@ -889,6 +1085,7 @@ private fun PageCReciterSurahsScreen(
   onDeleteAllForReciter: () -> Unit,
   onDismissLowStorageMessage: () -> Unit,
   onBack: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   storageState: StorageSettingsUiState = StorageSettingsUiState(),
   selectedTargetOverride: StorageTarget? = null,
   onSelectTargetOverride: (StorageTarget?) -> Unit = {},
@@ -898,6 +1095,22 @@ private fun PageCReciterSurahsScreen(
   modifier: Modifier = Modifier,
 ) {
   BackHandler(onBack = onBack)
+
+  val context = LocalContext.current
+  val appCtx = remember(context) { context.applicationContext }
+  val unifiedStore = remember(appCtx) { UnifiedDownloadQueueStore.getInstance(appCtx) }
+  val unifiedItems by unifiedStore.itemsState.collectAsStateWithLifecycle()
+  val unifiedSurahByKey = remember(unifiedItems) {
+    unifiedItems
+      .filter { it.kind == UnifiedDownloadKind.AUDIO_SURAH }
+      .associateBy { it.id.removePrefix("${UnifiedDownloadKind.AUDIO_SURAH.key}:") }
+  }
+  var isSelectionMode by rememberSaveable(reciter.key) { mutableStateOf(false) }
+  val selectedSurahIds = remember(reciter.key) { mutableStateMapOf<Int, Boolean>() }
+  val coordinator = rememberUnifiedBatchCoordinator {
+    isSelectionMode = false
+    selectedSurahIds.clear()
+  }
 
   val requestNotifPermissionIfNeeded = rememberNotificationPermissionRequester()
   var showDeleteAllConfirm by remember { mutableStateOf(false) }
@@ -973,6 +1186,21 @@ private fun PageCReciterSurahsScreen(
     }
   }
   val overallProgressPercent = (overallProgressFraction * 100f).toInt().coerceIn(0, 100)
+
+  val selectableSurahs = remember(orderedSurahs, reciter, downloadedKeys, reciterSummary, transferStates, unifiedSurahByKey) {
+    orderedSurahs.filter { surah ->
+      val key = "${reciter.key}_${padSurah(surah.id)}"
+      val isAvailable = reciter.availableSurahs.contains(surah.id) && !reciter.serverUrl.isNullOrBlank()
+      val isDownloaded = downloadedKeys.contains(key) || reciterSummary.downloadedSurahs.contains(surah.id)
+      val tr = transferStates[key]
+      val isBusy = tr?.status == SurahDownloadStatus.DOWNLOADING || tr?.status == SurahDownloadStatus.QUEUED
+      val uStatus = unifiedSurahByKey[key]?.status
+      isAvailable && !isDownloaded && !isBusy && (uStatus == null || uStatus == UnifiedDownloadStatus.FAILED)
+    }
+  }
+  val selectedSurahs = remember(selectableSurahs, selectedSurahIds.toMap()) {
+    selectableSurahs.filter { selectedSurahIds[it.id] == true }
+  }
 
   Surface(
     modifier = modifier
@@ -1106,6 +1334,38 @@ private fun PageCReciterSurahsScreen(
                   expanded = showOverflowMenu,
                   onDismissRequest = { showOverflowMenu = false },
                 ) {
+                  if (selectableSurahs.isNotEmpty() || isSelectionMode) {
+                    DropdownMenuItem(
+                      text = { Text(if (isSelectionMode) "إلغاء التحديد المتعدد" else "تحديد متعدد") },
+                      leadingIcon = {
+                        Icon(
+                          if (isSelectionMode) Icons.Filled.Close else Icons.Filled.SelectAll,
+                          contentDescription = null,
+                        )
+                      },
+                      onClick = {
+                        showOverflowMenu = false
+                        if (isSelectionMode) {
+                          isSelectionMode = false
+                          selectedSurahIds.clear()
+                        } else {
+                          isSelectionMode = true
+                        }
+                      },
+                    )
+                  }
+                  if (onOpenDownloadsManager != null) {
+                    DropdownMenuItem(
+                      text = { Text("التحميلات") },
+                      leadingIcon = {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = null)
+                      },
+                      onClick = {
+                        showOverflowMenu = false
+                        onOpenDownloadsManager()
+                      },
+                    )
+                  }
                   DropdownMenuItem(
                     text = {
                       val totalSizeStr = AudioCacheManager.formatBytesArabic(reciterSummary.totalBytes)
@@ -1128,6 +1388,52 @@ private fun PageCReciterSurahsScreen(
               }
             }
 
+            if (selectableSurahs.isNotEmpty() || isSelectionMode || onOpenDownloadsManager != null) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                if (selectableSurahs.isNotEmpty() || isSelectionMode) {
+                  TextButton(
+                    onClick = {
+                      if (isSelectionMode) {
+                        isSelectionMode = false
+                        selectedSurahIds.clear()
+                      } else {
+                        isSelectionMode = true
+                      }
+                    },
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("reciter_page_c_multi_select_toggle"),
+                  ) {
+                    Icon(
+                      imageVector = if (isSelectionMode) Icons.Filled.Close else Icons.Filled.SelectAll,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isSelectionMode) "إلغاء التحديد" else "تحديد متعدد")
+                  }
+                }
+                if (onOpenDownloadsManager != null) {
+                  TextButton(
+                    onClick = onOpenDownloadsManager,
+                    modifier = Modifier
+                      .minimumInteractiveComponentSize()
+                      .testTag("reciter_page_c_open_downloads_button"),
+                  ) {
+                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("التحميلات")
+                  }
+                }
+              }
+            }
+
             if (hasActiveOrQueued) {
               LinearProgressIndicator(
                 progress = { overallProgressFraction },
@@ -1138,6 +1444,12 @@ private fun PageCReciterSurahsScreen(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+        DownloadEnqueuedBanner(
+          message = coordinator.enqueuedBannerMessage,
+          onOpenDownloadsManager = onOpenDownloadsManager,
+          onDismiss = { coordinator.enqueuedBannerMessage = null },
+        )
 
         Column(
           modifier = Modifier
@@ -1158,6 +1470,25 @@ private fun PageCReciterSurahsScreen(
           if (recUnavailable) {
             UnavailableStorageNoticeBanner(
               onReselectFolder = { showUnavailableReselectPicker = true },
+            )
+          }
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Info,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp).padding(top = 2.dp),
+            )
+            Text(
+              text = "تستمر التحميلات في الخلفية وبعد إغلاق التطبيق أو إعادة تشغيل الجهاز. ملاحظة: اختيار «إيقاف إجباري» من إعدادات النظام يوقف جميع مهام الخلفية مؤقتاً حتى تفتح التطبيق مرة أخرى.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }
@@ -1232,7 +1563,7 @@ private fun PageCReciterSurahsScreen(
           modifier = Modifier
             .fillMaxWidth()
             .weight(1f)
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .then(if (isSelectionMode) Modifier else Modifier.windowInsetsPadding(WindowInsets.navigationBars))
             .testTag("reciter_surahs_list"),
           contentPadding = PaddingValues(vertical = 6.dp),
         ) {
@@ -1246,12 +1577,30 @@ private fun PageCReciterSurahsScreen(
             val isDownloaded = downloadedKeys.contains(key) ||
               reciterSummary.downloadedSurahs.contains(surah.id)
             val transfer = transferStates[key]
+            val unifiedItem = unifiedSurahByKey[key]
+            val uStatus = unifiedItem?.status
+            val isBusy = transfer?.status == SurahDownloadStatus.DOWNLOADING ||
+              transfer?.status == SurahDownloadStatus.QUEUED
+            val isSelectable = isAvailable &&
+              !reciter.serverUrl.isNullOrBlank() &&
+              !isDownloaded &&
+              !isBusy &&
+              (uStatus == null || uStatus == UnifiedDownloadStatus.FAILED)
+            val isChecked = selectedSurahIds[surah.id] == true
 
             SurahDownloadItemRow(
               surah = surah,
               isAvailable = isAvailable,
               isDownloaded = isDownloaded,
               transferState = transfer,
+              unifiedStatus = uStatus,
+              unifiedProgressPercent = unifiedItem?.progressPercent ?: 0,
+              isSelectionMode = isSelectionMode,
+              isSelected = isChecked,
+              isSelectable = isSelectable,
+              onToggleSelected = {
+                if (isSelectable) selectedSurahIds[surah.id] = !isChecked
+              },
               onDownload = {
                 requestNotifPermissionIfNeeded()
                 onDownloadSurah(surah.id)
@@ -1262,9 +1611,49 @@ private fun PageCReciterSurahsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
           }
         }
+
+        if (isSelectionMode) {
+          DownloadSelectionBottomBar(
+            selectedCount = selectedSurahs.size,
+            allSelectableCount = selectableSurahs.size,
+            totalKnownSizes = List(selectedSurahs.size) { -1L },
+            onToggleSelectAll = {
+              val allSel = selectableSurahs.isNotEmpty() && selectedSurahs.size >= selectableSurahs.size
+              if (allSel) {
+                selectedSurahIds.clear()
+              } else {
+                selectableSurahs.forEach { selectedSurahIds[it.id] = true }
+              }
+            },
+            onClearSelection = {
+              isSelectionMode = false
+              selectedSurahIds.clear()
+            },
+            onConfirmDownload = {
+              val base = reciter.serverUrl ?: return@DownloadSelectionBottomBar
+              val target = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.RECITERS)
+              val batch = selectedSurahs.map { surah ->
+                val url = "$base${padSurah(surah.id)}.mp3"
+                UnifiedDownloadPayloadCodec.buildAudioSurahItem(
+                  reciter = reciter,
+                  surahId = surah.id,
+                  surahName = surah.nameArabic,
+                  url = url,
+                  target = target,
+                )
+              }
+              coordinator.submitBatch(batch)
+            },
+          )
+        }
       }
     }
   }
+
+  UnifiedBatchCoordinatorDialogs(
+    coordinator = coordinator,
+    onOpenDownloadsManager = onOpenDownloadsManager,
+  )
 
   if (showDeleteAllConfirm) {
     AlertDialog(
@@ -1332,10 +1721,23 @@ private fun SurahDownloadItemRow(
   onDownload: () -> Unit,
   onCancel: () -> Unit,
   onDelete: () -> Unit,
+  unifiedStatus: UnifiedDownloadStatus? = null,
+  unifiedProgressPercent: Int = 0,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  isSelectable: Boolean = true,
+  onToggleSelected: () -> Unit = {},
 ) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .then(
+        if (isSelectionMode && isSelectable) {
+          Modifier.clickable(onClick = onToggleSelected)
+        } else {
+          Modifier
+        },
+      )
       .padding(horizontal = 14.dp, vertical = 8.dp)
       .testTag("reciter_surah_row_${surah.id}"),
     verticalAlignment = Alignment.CenterVertically,
@@ -1346,6 +1748,17 @@ private fun SurahDownloadItemRow(
       modifier = Modifier.weight(1f),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      if (isSelectionMode) {
+        Checkbox(
+          checked = isSelected,
+          onCheckedChange = { if (isSelectable) onToggleSelected() },
+          enabled = isSelectable,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("reciter_surah_checkbox_${surah.id}"),
+        )
+        Spacer(Modifier.width(4.dp))
+      }
       Box(
         modifier = Modifier
           .size(34.dp)
@@ -1369,6 +1782,8 @@ private fun SurahDownloadItemRow(
         )
         val statusSubtext = when {
           !isAvailable -> "غير متوفرة في مصحف هذا القارئ"
+          unifiedStatus != null && !unifiedStatus.isTerminal -> "${unifiedStatus.labelAr} ($unifiedProgressPercent%)"
+          unifiedStatus == UnifiedDownloadStatus.FAILED -> "فشل التحميل"
           transferState?.status == SurahDownloadStatus.FAILED && !transferState.errorMessage.isNullOrBlank() ->
             transferState.errorMessage
           surah.versesCount > 0 ->
@@ -1378,10 +1793,12 @@ private fun SurahDownloadItemRow(
         Text(
           text = statusSubtext,
           style = MaterialTheme.typography.bodySmall,
-          color = if (transferState?.status == SurahDownloadStatus.FAILED) {
-            MaterialTheme.colorScheme.error
-          } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+          color = when {
+            transferState?.status == SurahDownloadStatus.FAILED || unifiedStatus == UnifiedDownloadStatus.FAILED ->
+              MaterialTheme.colorScheme.error
+            unifiedStatus != null && !unifiedStatus.isTerminal ->
+              MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
           },
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -1557,6 +1974,7 @@ fun ReciterDownloadsScreen(
   onDeleteAllForReciter: () -> Unit,
   onDismissLowStorageMessage: () -> Unit,
   onClose: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
   storageState: StorageSettingsUiState = StorageSettingsUiState(),
   onSetRecitersStorageTarget: (StorageTarget?) -> Unit = {},
@@ -1579,6 +1997,7 @@ fun ReciterDownloadsScreen(
     onDeleteAllForReciter = onDeleteAllForReciter,
     onDismissLowStorageMessage = onDismissLowStorageMessage,
     onBack = onClose,
+    onOpenDownloadsManager = onOpenDownloadsManager,
     storageState = storageState,
     onSetRecitersStorageTarget = onSetRecitersStorageTarget,
     onIsRiskySafUri = onIsRiskySafUri,

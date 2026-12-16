@@ -126,6 +126,7 @@ fun PrayerHomeScreen(
   onResumeReader: () -> Unit,
   onOpenAppSettings: () -> Unit,
   onOpenQibla: () -> Unit = {},
+  onOpenDownloadsManager: (() -> Unit)? = null,
   applyBottomNavInsets: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
@@ -358,6 +359,7 @@ fun PrayerHomeScreen(
       onSelectHighLatitudeRule = prayerViewModel::setHighLatitudeRule,
       onAdjustMinutes = prayerViewModel::adjustPrayerMinutes,
       onResetAdjustments = prayerViewModel::resetAllAdjustments,
+      onOpenDownloadsManager = onOpenDownloadsManager,
       onDismiss = {
         showAdhanSettings = false
         prayerViewModel.refreshAlarmsAndNotification()
@@ -388,6 +390,7 @@ fun PrayerHomeScreen(
           prayerViewModel.startTestAdhan10s(prayerType = targetPrayer, configOverride = cfg)
         },
         onStopTestAdhan = { prayerViewModel.stopTestAdhan() },
+        onOpenDownloadsManager = onOpenDownloadsManager,
         onDismiss = { editingSoundPrayer = null },
       )
     }
@@ -418,6 +421,7 @@ fun PrayerHomeScreen(
       onSelectForAllPrayers = { group, rec ->
         prayerViewModel.applyMuezzinToAllPrayersWithFajrPreference(group, rec)
       },
+      onOpenDownloadsManager = onOpenDownloadsManager,
       onDismiss = {
         showMuadhinsSheet = false
         muadhinsTargetPrayer = null

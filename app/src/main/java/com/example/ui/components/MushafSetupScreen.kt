@@ -238,7 +238,7 @@ fun MushafSetupScreen(
               text = if (state.isScanningCache) {
                 "جاري فحص الملفات المحفوظة مسبقًا..."
               } else {
-                "يرجى عدم إغلاق التطبيق حتى يكتمل التجهيز؛ يُحفظ التقدم تلقائيًا بعد كل ملف."
+                "يستمر التجهيز في الخلفية مع إشعار مستمر ويُحفظ التقدم تلقائيًا بعد كل ملف؛ ملاحظة: اختيار «إيقاف إجباري» من إعدادات النظام يوقف مهام الخلفية مؤقتًا حتى تفتح التطبيق."
               },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,

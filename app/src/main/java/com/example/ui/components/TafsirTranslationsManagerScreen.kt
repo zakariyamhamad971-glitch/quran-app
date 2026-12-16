@@ -30,17 +30,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +63,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -76,6 +81,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.downloads.UnifiedDownloadKind
+import com.example.data.downloads.UnifiedDownloadPayloadCodec
+import com.example.data.downloads.UnifiedDownloadQueueStore
+import com.example.data.downloads.UnifiedDownloadStatus
 import com.example.data.quran.DownloadedTafsirEdition
 import com.example.data.quran.TafsirCatalogUiState
 import com.example.data.quran.TafsirDownloadState
@@ -107,6 +117,7 @@ fun TafsirTranslationsManagerScreen(
   onUpdateDownloaded: (DownloadedTafsirEdition) -> Unit,
   onDeleteDownloaded: (String) -> Unit,
   onClose: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
   onPauseDownload: (String) -> Unit = onCancelDownload,
   storageState: StorageSettingsUiState = StorageSettingsUiState(),
   onStartOrResumeDownloadToTarget: ((TafsirEditionInfo, StorageTarget?) -> Unit)? = null,
@@ -121,6 +132,7 @@ fun TafsirTranslationsManagerScreen(
   }
 
   val context = LocalContext.current
+  val appCtx = remember(context) { context.applicationContext }
   val lifecycleOwner = LocalLifecycleOwner.current
   var isIgnoringBatteryOpt by remember {
     mutableStateOf(
@@ -209,6 +221,29 @@ fun TafsirTranslationsManagerScreen(
     )
   }
 
+  val unifiedQueueStore = remember(appCtx) { UnifiedDownloadQueueStore.getInstance(appCtx) }
+  val unifiedItems by unifiedQueueStore.itemsState.collectAsStateWithLifecycle()
+  val unifiedByEditionId = remember(unifiedItems) {
+    unifiedItems
+      .filter { it.kind == UnifiedDownloadKind.TAFSIR }
+      .associateBy { it.id.removePrefix("${UnifiedDownloadKind.TAFSIR.key}:") }
+  }
+  var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+  val selectedEditionIds = remember { mutableStateMapOf<String, Boolean>() }
+  val coordinator = rememberUnifiedBatchCoordinator {
+    isSelectionMode = false
+    selectedEditionIds.clear()
+  }
+  val selectableEditions: List<TafsirEditionInfo> = remember(groupedAvailable, unifiedByEditionId) {
+    groupedAvailable.flatMap { entry -> entry.value }.filter { edition ->
+      val uStatus = unifiedByEditionId[edition.id]?.status
+      uStatus == null || uStatus == UnifiedDownloadStatus.FAILED
+    }
+  }
+  val selectedEditions = remember(selectableEditions, selectedEditionIds.toMap()) {
+    selectableEditions.filter { selectedEditionIds[it.id] == true }
+  }
+
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
     Surface(
       color = MaterialTheme.colorScheme.background,
@@ -260,20 +295,63 @@ fun TafsirTranslationsManagerScreen(
               )
             }
           }
-          IconButton(
-            onClick = onRetryLoadCatalog,
-            enabled = !catalogState.isLoading,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("tafsir_manager_refresh_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Refresh,
-              contentDescription = "تحديث القائمة",
-              tint = MaterialTheme.colorScheme.primary,
-            )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectableEditions.isNotEmpty() || isSelectionMode) {
+              TextButton(
+                onClick = {
+                  if (isSelectionMode) {
+                    isSelectionMode = false
+                    selectedEditionIds.clear()
+                  } else {
+                    isSelectionMode = true
+                  }
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("tafsir_multi_select_toggle"),
+              ) {
+                Icon(
+                  imageVector = if (isSelectionMode) Icons.Filled.Close else Icons.Filled.SelectAll,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (isSelectionMode) "إلغاء التحديد" else "تحديد متعدد")
+              }
+            }
+            if (onOpenDownloadsManager != null) {
+              TextButton(
+                onClick = onOpenDownloadsManager,
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("tafsir_open_downloads_button"),
+              ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("التحميلات")
+              }
+            }
+            IconButton(
+              onClick = onRetryLoadCatalog,
+              enabled = !catalogState.isLoading,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("tafsir_manager_refresh_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "تحديث القائمة",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
           }
         }
+
+        DownloadEnqueuedBanner(
+          message = coordinator.enqueuedBannerMessage,
+          onOpenDownloadsManager = onOpenDownloadsManager,
+          onDismiss = { coordinator.enqueuedBannerMessage = null },
+        )
 
         // Search input
         OutlinedTextField(
@@ -496,10 +574,23 @@ fun TafsirTranslationsManagerScreen(
               ) { edition ->
                 val partial = downloadedById[edition.id]?.takeUnless { it.isComplete }
                 val transfer = downloadStates[edition.id]
+                val unifiedItem = unifiedByEditionId[edition.id]
+                val uStatus = unifiedItem?.status
+                val isSelectable = uStatus == null || uStatus == UnifiedDownloadStatus.FAILED
+                val isSelected = selectedEditionIds[edition.id] == true
                 AvailableTafsirCard(
                   edition = edition,
                   partialDownloaded = partial,
                   transferState = transfer,
+                  unifiedStatus = uStatus,
+                  isSelectionMode = isSelectionMode,
+                  isSelected = isSelected,
+                  isSelectable = isSelectable,
+                  onToggleSelected = {
+                    if (isSelectable) {
+                      selectedEditionIds[edition.id] = !isSelected
+                    }
+                  },
                   onStartOrResume = {
                     onStartOrResumeDownloadToTarget?.invoke(edition, selectedTargetOverride)
                       ?: onStartOrResumeDownload(edition)
@@ -512,12 +603,44 @@ fun TafsirTranslationsManagerScreen(
           }
 
           item(key = "bottom_spacer") {
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(if (isSelectionMode) 96.dp else 24.dp))
           }
+        }
+
+        if (isSelectionMode) {
+          DownloadSelectionBottomBar(
+            selectedCount = selectedEditions.size,
+            allSelectableCount = selectableEditions.size,
+            totalKnownSizes = List(selectedEditions.size) { -1L },
+            onToggleSelectAll = {
+              val allSelected = selectableEditions.isNotEmpty() && selectedEditions.size >= selectableEditions.size
+              if (allSelected) {
+                selectedEditionIds.clear()
+              } else {
+                selectableEditions.forEach { selectedEditionIds[it.id] = true }
+              }
+            },
+            onClearSelection = {
+              isSelectionMode = false
+              selectedEditionIds.clear()
+            },
+            onConfirmDownload = {
+              val target = selectedTargetOverride ?: storageState.effectiveTarget(StorageCategory.TAFSIR)
+              val batch = selectedEditions.map { edition ->
+                UnifiedDownloadPayloadCodec.buildTafsirItem(edition, target)
+              }
+              coordinator.submitBatch(batch)
+            },
+          )
         }
       }
     }
   }
+
+  UnifiedBatchCoordinatorDialogs(
+    coordinator = coordinator,
+    onOpenDownloadsManager = onOpenDownloadsManager,
+  )
 
   pendingDeleteTarget?.let { target ->
     AlertDialog(
@@ -824,20 +947,42 @@ private fun AvailableTafsirCard(
   onStartOrResume: () -> Unit,
   onPause: () -> Unit,
   onCancel: () -> Unit,
+  unifiedStatus: UnifiedDownloadStatus? = null,
+  isSelectionMode: Boolean = false,
+  isSelected: Boolean = false,
+  isSelectable: Boolean = true,
+  onToggleSelected: () -> Unit = {},
 ) {
-  val isDownloading = transferState?.isDownloading == true
-  val isPaused = transferState?.isPaused == true
-  val isWaiting = transferState?.isWaitingForNetwork == true
+  val isDownloading = transferState?.isDownloading == true || unifiedStatus == UnifiedDownloadStatus.DOWNLOADING
+  val isPaused = transferState?.isPaused == true || unifiedStatus == UnifiedDownloadStatus.PAUSED
+  val isWaiting = transferState?.isWaitingForNetwork == true ||
+    unifiedStatus == UnifiedDownloadStatus.QUEUED ||
+    unifiedStatus == UnifiedDownloadStatus.WAITING_FOR_NETWORK ||
+    unifiedStatus == UnifiedDownloadStatus.WAITING_FOR_WIFI
   val doneSurahs = maxOf(transferState?.completedSurahs ?: 0, partialDownloaded?.completedSurahs ?: 0)
   val doneBytes = maxOf(transferState?.downloadedBytes ?: 0L, partialDownloaded?.downloadedBytes ?: 0L)
-  val hasError = !isDownloading && !isPaused && transferState?.errorMessage != null
+  val hasError = !isDownloading && !isPaused && (transferState?.errorMessage != null || unifiedStatus == UnifiedDownloadStatus.FAILED)
 
   Surface(
     shape = RoundedCornerShape(14.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+    color = if (isSelectionMode && isSelected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    },
+    border = BorderStroke(
+      width = if (isSelectionMode && isSelected) 1.5.dp else 1.dp,
+      color = if (isSelectionMode && isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+    ),
     modifier = Modifier
       .fillMaxWidth()
+      .then(
+        if (isSelectionMode && isSelectable) {
+          Modifier.clickable { onToggleSelected() }
+        } else {
+          Modifier
+        },
+      )
       .testTag("available_tafsir_card_${edition.slug}"),
   ) {
     Column(
@@ -851,6 +996,17 @@ private fun AvailableTafsirCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        if (isSelectionMode) {
+          Checkbox(
+            checked = isSelected,
+            onCheckedChange = { if (isSelectable) onToggleSelected() },
+            enabled = isSelectable,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("tafsir_checkbox_${edition.slug}"),
+          )
+          Spacer(Modifier.width(4.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
           Text(
             text = TafsirVerifiedArabicOverrides.wrapBidiForRtlDisplay(edition.nameAr),

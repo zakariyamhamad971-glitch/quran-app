@@ -629,8 +629,16 @@ fun CreditsAndIntegrityDialog(
           }
         }
         val allCredits = remember(credits, extraAdhkarCredits) {
+          val builtInCredits = extraAdhkarCredits + CreditSourceInfo(
+            id = "font_amiri_quran",
+            title = "خط Amiri Quran – SIL Open Font License 1.1",
+            organization = "مشروع الخط الأميري (Alif Type)",
+            url = "https://github.com/aliftype/amiri",
+            license = "SIL Open Font License 1.1 (OFL-1.1)",
+            usage = "عرض النصوص القرآنية في شاشة المتشابهات",
+          )
           val existingIds = credits.mapTo(HashSet()) { it.id }
-          val extras = extraAdhkarCredits.filter { it.id !in existingIds }
+          val extras = builtInCredits.filter { it.id !in existingIds }
           if (extras.isEmpty()) credits else credits + extras
         }
         for (src in allCredits) {

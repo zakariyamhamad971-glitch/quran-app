@@ -1,7 +1,6 @@
 package com.example.data.audio
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -10,10 +9,13 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.data.downloads.AudioQueueResumeWorker
 import com.example.data.downloads.DownloadControlReceiver
+import com.example.data.downloads.DownloadNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,6 +61,15 @@ class AudioDownloadService : Service() {
       stopSelf()
     }
     return START_STICKY
+  }
+
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    if (AudioDownloadManager.hasPersistedRunnableQueue(applicationContext)) {
+      AudioQueueResumeWorker.enqueue(applicationContext)
+    }
+    stopForegroundCompat()
+    stopSelf(startId)
+    super.onTimeout(startId, fgsType)
   }
 
   private fun observeDownloads() {
@@ -112,8 +123,8 @@ class AudioDownloadService : Service() {
   }
 
   companion object {
-    private const val CHANNEL_ID = "qabasat_audio_downloads"
-    private const val NOTIFICATION_ID = 1002
+    private const val CHANNEL_ID = DownloadNotificationHelper.CHANNEL_AUDIO_DOWNLOADS
+    private const val NOTIFICATION_ID = DownloadNotificationHelper.AUDIO_NOTIFICATION_ID
     const val NOTIFICATION_ID_PUBLIC = NOTIFICATION_ID
     private const val ACTION_CANCEL_ALL = "com.example.data.audio.ACTION_CANCEL_ALL"
     private const val ACTION_PAUSE_ALL = "com.example.data.audio.ACTION_PAUSE_ALL"
@@ -128,18 +139,7 @@ class AudioDownloadService : Service() {
     }
 
     fun ensureNotificationChannel(context: Context) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
-          CHANNEL_ID,
-          "تحميل التلاوات",
-          NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-          description = "عرض تقدم تنزيل تلاوات القرآن الكريم"
-          setShowBadge(false)
-        }
-        nm.createNotificationChannel(channel)
-      }
+      DownloadNotificationHelper.ensureAudioProgressChannel(context)
     }
 
     fun buildForegroundNotification(
@@ -147,17 +147,23 @@ class AudioDownloadService : Service() {
       summary: AudioBatchUiSummary,
     ): Notification {
       ensureNotificationChannel(context)
-      val contentIntent = PendingIntent.getActivity(
-        context,
-        0,
-        Intent(context, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      val contentIntent = DownloadNotificationHelper.destinationContentIntent(
+        context = context,
+        destination = MainActivity.DEST_RECITER_DOWNLOADS,
+        requestCode = 103,
       )
 
       val pausePendingIntent = PendingIntent.getBroadcast(
         context,
         2,
         Intent(context, DownloadControlReceiver::class.java).setAction(DownloadControlReceiver.ACTION_PAUSE_AUDIO),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+      val resumePendingIntent = PendingIntent.getBroadcast(
+        context,
+        3,
+        Intent(context, DownloadControlReceiver::class.java).setAction(DownloadControlReceiver.ACTION_RESUME_AUDIO),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
@@ -169,13 +175,14 @@ class AudioDownloadService : Service() {
       )
 
       val title = when {
-        summary.pausedOffline -> "تحميل التلاوات متوقف مؤقتاً"
         summary.currentReciterName.isNotBlank() -> summary.currentReciterName
+        summary.pausedOffline -> "تحميل التلاوات متوقف مؤقتاً"
         else -> "تحميل التلاوات"
       }
 
       val text = when {
-        summary.pausedOffline -> "بانتظار الاتصال بالإنترنت لاستئناف التحميل"
+        summary.pausedOffline ->
+          "${DownloadNotificationHelper.WAITING_FOR_NETWORK_TEXT} • ${summary.currentSurahName.ifBlank { "استئناف تلقائي" }} (${summary.overallProgressPercent}%)"
         summary.totalInRunCount > 1 ->
           "${summary.currentSurahName} • ${summary.completedInRunCount} من ${summary.totalInRunCount} (${summary.overallProgressPercent}%)"
         summary.currentSurahName.isNotBlank() ->
@@ -183,36 +190,38 @@ class AudioDownloadService : Service() {
         else -> "جاري تحميل التلاوة (${summary.overallProgressPercent}%)"
       }
 
-      val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Notification.Builder(context, CHANNEL_ID)
-      } else {
-        @Suppress("DEPRECATION")
-        Notification.Builder(context)
-      }
-
-      return builder
+      val builder = NotificationCompat.Builder(context, CHANNEL_ID)
         .setContentTitle(title)
         .setContentText(text)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
+        .setSmallIcon(R.drawable.ic_adhan_notification)
+        .setColor(DownloadNotificationHelper.NOTIFICATION_ACCENT_COLOR)
+        .setSubText(context.getString(R.string.app_name))
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .setContentIntent(contentIntent)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setProgress(100, summary.overallProgressPercent.coerceIn(0, 100), summary.pausedOffline)
-        .addAction(
-          Notification.Action.Builder(
-            android.R.drawable.ic_media_pause,
-            "إيقاف مؤقت",
-            pausePendingIntent,
-          ).build(),
+
+      if (summary.pausedOffline) {
+        builder.addAction(
+          android.R.drawable.ic_media_play,
+          "استئناف",
+          resumePendingIntent,
         )
-        .addAction(
-          Notification.Action.Builder(
-            android.R.drawable.ic_menu_close_clear_cancel,
-            "إلغاء",
-            cancelPendingIntent,
-          ).build(),
+      } else {
+        builder.addAction(
+          android.R.drawable.ic_media_pause,
+          "إيقاف مؤقت",
+          pausePendingIntent,
         )
-        .build()
+      }
+      builder.addAction(
+        android.R.drawable.ic_menu_close_clear_cancel,
+        "إلغاء",
+        cancelPendingIntent,
+      )
+
+      return builder.build()
     }
   }
 }

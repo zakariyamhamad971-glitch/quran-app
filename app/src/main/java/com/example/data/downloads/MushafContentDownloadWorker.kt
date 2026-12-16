@@ -207,6 +207,12 @@ class MushafContentDownloadWorker(
               else -> t.message ?: "تعذر تنزيل المصحف، يمكنك الاستكمال لاحقاً"
             }
             store.markFailed(task.id, friendly)
+            DownloadNotificationHelper.showMushafFailed(
+              context = applicationContext,
+              mushafId = task.id,
+              title = task.displayName,
+              errorMessage = friendly,
+            )
           }
         }
       }

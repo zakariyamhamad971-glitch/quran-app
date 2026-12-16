@@ -162,6 +162,8 @@ fun SettingsSheet(
   onOpenReciterDownloads: (VerifiedReciter) -> Unit,
   onOpenReciterManager: () -> Unit = {},
   onOpenTafsirManager: () -> Unit = {},
+  onOpenDownloadsManager: () -> Unit = {},
+  unifiedDownloadsActiveCount: Int = 0,
   onOpenAdhanSettings: () -> Unit = {},
   onOpenAdhkarSettings: () -> Unit = {},
   onOpenMushafsManager: () -> Unit,
@@ -572,6 +574,66 @@ fun SettingsSheet(
                   Spacer(Modifier.height(2.dp))
                   Text(
                     text = "تحميل وإدارة تلاوات القراء",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          Surface(
+            onClick = onOpenDownloadsManager,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("settings_open_downloads_manager"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.CloudDownload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column {
+                  Text(
+                    text = "التحميلات",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Spacer(Modifier.height(2.dp))
+                  Text(
+                    text = if (unifiedDownloadsActiveCount > 0) {
+                      "${toArabicIndic(unifiedDownloadsActiveCount)} تحميلات نشطة أو في الانتظار"
+                    } else {
+                      "متابعة التحميلات المتعددة وخيارات بيانات الهاتف"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -57,15 +58,18 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -97,6 +101,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +114,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -122,6 +128,13 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.prayer.AdhanRecordingItem
 import com.example.data.prayer.AdhanSoundRepository
 import com.example.data.prayer.CustomAdhanEntry
+import com.example.data.downloads.AdhanAssetDownloadStore
+import com.example.data.downloads.AdhanAssetDownloadWorker
+import com.example.data.downloads.AdhanAssetKind
+import com.example.data.downloads.UnifiedDownloadKind
+import com.example.data.downloads.UnifiedDownloadPayloadCodec
+import com.example.data.downloads.UnifiedDownloadQueueStore
+import com.example.data.downloads.UnifiedDownloadStatus
 import com.example.data.prayer.CustomAdhanScope
 import com.example.data.prayer.KiwifuAdhanParser
 import com.example.data.prayer.MuezzinGroup
@@ -151,6 +164,7 @@ fun MuadhinPickerSheet(
   onSelectForPrayer: (targetPrayer: PrayerType, group: MuezzinGroup, recording: AdhanRecordingItem) -> Unit,
   onSelectForAllPrayers: (group: MuezzinGroup, recording: AdhanRecordingItem) -> Unit,
   onDismiss: () -> Unit,
+  onOpenDownloadsManager: (() -> Unit)? = null,
 ) {
   var searchQuery by remember { mutableStateOf("") }
   BackHandler(enabled = searchQuery.isNotEmpty()) {
@@ -159,8 +173,23 @@ fun MuadhinPickerSheet(
   BackHandler(enabled = searchQuery.isEmpty(), onBack = onDismiss)
 
   val context = LocalContext.current
+  val appCtx = remember(context) { context.applicationContext }
   val scope = rememberCoroutineScope()
-  val soundRepository = remember(context) { AdhanSoundRepository(context.applicationContext) }
+  val soundRepository = remember(appCtx) { AdhanSoundRepository(appCtx) }
+  val assetStore = remember(appCtx) { AdhanAssetDownloadStore.getInstance(appCtx) }
+  val unifiedStore = remember(appCtx) { UnifiedDownloadQueueStore.getInstance(appCtx) }
+  val unifiedItems by unifiedStore.itemsState.collectAsStateWithLifecycle()
+  val unifiedAudioById = remember(unifiedItems) {
+    unifiedItems
+      .filter { it.kind == UnifiedDownloadKind.ADHAN_AUDIO }
+      .associateBy { it.id.removePrefix("${UnifiedDownloadKind.ADHAN_AUDIO.key}:") }
+  }
+  var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+  val selectedRecordingIds = remember { mutableStateMapOf<String, Boolean>() }
+  val coordinator = rememberUnifiedBatchCoordinator {
+    isSelectionMode = false
+    selectedRecordingIds.clear()
+  }
 
   var rawKiwifuGroups by remember { mutableStateOf<List<MuezzinGroup>>(emptyList()) }
   var customEntries by remember { mutableStateOf<List<CustomAdhanEntry>>(emptyList()) }
@@ -182,6 +211,7 @@ fun MuadhinPickerSheet(
   val downloadProgressMap = remember { mutableStateMapOf<String, Float>() }
   val downloadedMap = remember { mutableStateMapOf<String, Boolean>() }
   var selectingRecordingId by remember { mutableStateOf<String?>(null) }
+  var pendingAutoSelect by remember { mutableStateOf<Triple<MuezzinGroup, AdhanRecordingItem, PrayerType?>?>(null) }
 
   // Personal note editor dialog state
   var noteEditingRecording by remember { mutableStateOf<AdhanRecordingItem?>(null) }
@@ -464,28 +494,71 @@ fun MuadhinPickerSheet(
     loadCatalog(forceRefresh = false)
   }
 
+  LaunchedEffect(assetStore) {
+    launch {
+      assetStore.tasksState.collect { tasks ->
+        val activeAudioTasks = tasks.values.filter { it.kind == AdhanAssetKind.ADHAN_AUDIO }
+        val activeIds = activeAudioTasks.mapTo(HashSet()) { it.id }
+        val staleKeys = downloadProgressMap.keys.filter { it !in activeIds }
+        staleKeys.forEach { downloadProgressMap.remove(it) }
+        for (task in activeAudioTasks) {
+          if (task.errorMessage != null) {
+            downloadProgressMap.remove(task.id)
+            if (task.errorMessage.contains("404")) {
+              onRecord404Failure(task.id)
+            }
+            statusMessage = "${task.errorMessage} (${task.displayName})"
+            if (selectingRecordingId == task.id) {
+              selectingRecordingId = null
+              pendingAutoSelect = null
+            }
+          } else {
+            val frac = if (task.totalBytes > 0L) {
+              (task.downloadedBytes.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+              -1f
+            }
+            downloadProgressMap[task.id] = frac
+          }
+        }
+      }
+    }
+    launch {
+      assetStore.completedEvents.collect { ev ->
+        if (ev.task.kind == AdhanAssetKind.ADHAN_AUDIO) {
+          downloadProgressMap.remove(ev.task.id)
+          downloadedMap[ev.task.id] = true
+          onClear404Failure(ev.task.id)
+          ev.task.parseFajrRecording()?.let { fajrRec ->
+            if (soundRepository.isMuezzinDownloaded(fajrRec.id)) {
+              downloadedMap[fajrRec.id] = true
+              onClear404Failure(fajrRec.id)
+            }
+          }
+          val pending = pendingAutoSelect
+          if (pending != null && pending.second.id == ev.task.id) {
+            pendingAutoSelect = null
+            selectingRecordingId = null
+            val target = pending.third
+            if (target == null) {
+              onSelectForAllPrayers(pending.first, pending.second)
+            } else {
+              onSelectForPrayer(target, pending.first, pending.second)
+            }
+            onDismiss()
+          }
+        }
+      }
+    }
+  }
+
   fun triggerDownload(recording: AdhanRecordingItem) {
     if (recording.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) return
     if (downloadProgressMap.containsKey(recording.id)) return
     statusMessage = null
     downloadProgressMap[recording.id] = 0f
-    scope.launch {
-      val res = soundRepository.downloadRecording(recording) { written, total ->
-        val frac = if (total > 0L) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
-        downloadProgressMap[recording.id] = frac
-      }
-      downloadProgressMap.remove(recording.id)
-      if (res.isSuccess) {
-        downloadedMap[recording.id] = true
-        onClear404Failure(recording.id)
-      } else {
-        val msg = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل"
-        if (msg.contains("404")) {
-          onRecord404Failure(recording.id)
-        }
-        statusMessage = "$msg (${recording.fileName})"
-      }
-    }
+    assetStore.enqueueAudio(recording = recording)
+    AdhanAssetDownloadWorker.enqueue(appCtx)
   }
 
   fun triggerDelete(recording: AdhanRecordingItem) {
@@ -496,6 +569,9 @@ fun MuadhinPickerSheet(
     }
     if (activeRecording?.id == recording.id) {
       stopPreview()
+    }
+    assetStore.cancel(recording.id)?.let { removed ->
+      AdhanAssetDownloadWorker.cleanupPartFiles(appCtx, removed)
     }
     soundRepository.deleteDownloadedMuezzin(recording.id)
     downloadedMap[recording.id] = false
@@ -527,38 +603,29 @@ fun MuadhinPickerSheet(
       }
 
       if (!soundRepository.isMuezzinDownloaded(recording.id)) {
+        val fajrRec = if (target == null) {
+          KiwifuAdhanParser.selectRecordingForPrayer(group, recording, PrayerType.FAJR)
+            .takeIf { it.id != recording.id && !soundRepository.isMuezzinDownloaded(it.id) }
+        } else {
+          null
+        }
         downloadProgressMap[recording.id] = 0f
-        val res = soundRepository.downloadRecording(recording) { written, total ->
-          val frac = if (total > 0L) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
-          downloadProgressMap[recording.id] = frac
-        }
-        downloadProgressMap.remove(recording.id)
-        if (res.isFailure) {
-          selectingRecordingId = null
-          val msg = res.exceptionOrNull()?.message ?: "تعذر تنزيل التسجيل قبل التعيين"
-          if (msg.contains("404")) {
-            onRecord404Failure(recording.id)
-          }
-          statusMessage = "$msg (${recording.fileName})"
-          return@launch
-        }
-        downloadedMap[recording.id] = true
-        onClear404Failure(recording.id)
+        pendingAutoSelect = Triple(group, recording, target)
+        assetStore.enqueueAudio(
+          recording = recording,
+          fajrRecording = fajrRec,
+          autoApply = true,
+          targetPrayerName = target?.name,
+        )
+        AdhanAssetDownloadWorker.enqueue(appCtx)
+        return@launch
       }
 
       if (target == null) {
         val fajrRec = KiwifuAdhanParser.selectRecordingForPrayer(group, recording, PrayerType.FAJR)
         if (fajrRec.id != recording.id && !soundRepository.isMuezzinDownloaded(fajrRec.id)) {
-          downloadProgressMap[fajrRec.id] = 0f
-          val fajrRes = soundRepository.downloadRecording(fajrRec) { written, total ->
-            val frac = if (total > 0L) (written.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
-            downloadProgressMap[fajrRec.id] = frac
-          }
-          downloadProgressMap.remove(fajrRec.id)
-          if (fajrRes.isSuccess) {
-            downloadedMap[fajrRec.id] = true
-            onClear404Failure(fajrRec.id)
-          }
+          assetStore.enqueueAudio(recording = fajrRec)
+          AdhanAssetDownloadWorker.enqueue(appCtx)
         }
         selectingRecordingId = null
         onSelectForAllPrayers(group, recording)
@@ -636,6 +703,35 @@ fun MuadhinPickerSheet(
     }
   }
 
+  val selectableRecordingPairs = remember(
+    filteredGroups,
+    downloadedStateSnapshot,
+    downloadProgressMap.toMap(),
+    unifiedAudioById,
+  ) {
+    val seen = LinkedHashSet<String>()
+    buildList {
+      for (grp in filteredGroups) {
+        for (rec in grp.recordings) {
+          if (rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)) continue
+          if (!seen.add(rec.id)) continue
+          val isDl = downloadedStateSnapshot[rec.id] == true
+          val isLegacyBusy = downloadProgressMap[rec.id] != null
+          val uStatus = unifiedAudioById[rec.id]?.status
+          if (!isDl && !isLegacyBusy && (uStatus == null || uStatus == UnifiedDownloadStatus.FAILED)) {
+            add(grp to rec)
+          }
+        }
+      }
+    }
+  }
+  val selectableRecordingIdSet = remember(selectableRecordingPairs) {
+    selectableRecordingPairs.map { it.second.id }.toSet()
+  }
+  val selectedRecordingPairs = remember(selectableRecordingPairs, selectedRecordingIds.toMap()) {
+    selectableRecordingPairs.filter { selectedRecordingIds[it.second.id] == true }
+  }
+
   val blockerInteraction = remember { MutableInteractionSource() }
 
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -708,6 +804,44 @@ fun MuadhinPickerSheet(
             }
           },
           actions = {
+            if (selectableRecordingPairs.isNotEmpty() || isSelectionMode) {
+              TextButton(
+                onClick = {
+                  if (isSelectionMode) {
+                    isSelectionMode = false
+                    selectedRecordingIds.clear()
+                  } else {
+                    isSelectionMode = true
+                  }
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("muadhins_multi_select_toggle"),
+              ) {
+                Icon(
+                  imageVector = if (isSelectionMode) Icons.Filled.Close else Icons.Filled.SelectAll,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (isSelectionMode) "إلغاء" else "تحديد متعدد")
+              }
+            }
+            if (onOpenDownloadsManager != null) {
+              TextButton(
+                onClick = {
+                  onDismiss()
+                  onOpenDownloadsManager()
+                },
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("muadhins_open_downloads_button"),
+              ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("التحميلات")
+              }
+            }
             IconButton(
               onClick = { loadCatalog(forceRefresh = true) },
               modifier = Modifier
@@ -738,6 +872,16 @@ fun MuadhinPickerSheet(
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
+          DownloadEnqueuedBanner(
+            message = coordinator.enqueuedBannerMessage,
+            onOpenDownloadsManager = onOpenDownloadsManager?.let { openFn ->
+              {
+                onDismiss()
+                openFn()
+              }
+            },
+            onDismiss = { coordinator.enqueuedBannerMessage = null },
+          )
           if (!statusMessage.isNullOrBlank()) {
             Surface(
               shape = RoundedCornerShape(12.dp),
@@ -777,7 +921,32 @@ fun MuadhinPickerSheet(
             Spacer(Modifier.height(8.dp))
           }
 
-          if (isTwoPane) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Info,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp).padding(top = 2.dp),
+            )
+            Text(
+              text = "تستمر تنزيلات أصوات المؤذنين في الخلفية وبعد إغلاق التطبيق. ملاحظة: اختيار «إيقاف إجباري» من إعدادات النظام يوقف التحميل في الخلفية مؤقتاً حتى تفتح التطبيق.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          Box(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth(),
+          ) {
+            if (isTwoPane) {
             val combinedVisibleGroups = remember(filteredCustomGroups, filteredGroups) {
               filteredCustomGroups + filteredGroups
             }
@@ -791,8 +960,7 @@ fun MuadhinPickerSheet(
 
             Row(
               modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+                .fillMaxSize(),
               horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
               // Master pane (Search + Filters + "أذاني" + Muezzin list)
@@ -977,6 +1145,10 @@ fun MuadhinPickerSheet(
                       val isPlayingThis = activeRecording?.id == rec.id
                       val isDownloaded = downloadedStateSnapshot[rec.id] == true
                       val progress = downloadProgressMap[rec.id]
+                      val isCustomEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)
+                      val unifiedItem = unifiedAudioById[rec.id]
+                      val isRecSelectable = !isCustomEntry && selectableRecordingIdSet.contains(rec.id)
+                      val isRecChecked = selectedRecordingIds[rec.id] == true
                       RecordingRowItem(
                         recording = rec,
                         isPlayingThis = isPlayingThis,
@@ -989,7 +1161,15 @@ fun MuadhinPickerSheet(
                         isSelected = activeConfigIds.contains(rec.id),
                         has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
                         personalNote = muezzinNotes[rec.id],
-                        isCustomUserEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX),
+                        isCustomUserEntry = isCustomEntry,
+                        unifiedStatus = unifiedItem?.status,
+                        unifiedProgressPercent = unifiedItem?.progressPercent ?: 0,
+                        isMultiSelectMode = isSelectionMode,
+                        isMultiSelected = isRecChecked,
+                        isMultiSelectable = isRecSelectable,
+                        onToggleMultiSelect = {
+                          if (isRecSelectable) selectedRecordingIds[rec.id] = !isRecChecked
+                        },
                         onPlay = { togglePlayRecording(inspectedGroup, rec) },
                         onDownload = { triggerDownload(rec) },
                         onDelete = { triggerDelete(rec) },
@@ -1029,7 +1209,7 @@ fun MuadhinPickerSheet(
               modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxSize()
-                .align(Alignment.CenterHorizontally),
+                .align(Alignment.TopCenter),
             ) {
               MuezzinFilterHeader(
                 searchQuery = searchQuery,
@@ -1193,6 +1373,15 @@ fun MuadhinPickerSheet(
                       activeConfigIds = activeConfigIds,
                       downloadedMap = downloadedStateSnapshot,
                       downloadProgressMap = downloadProgressMap.toMap(),
+                      unifiedAudioById = unifiedAudioById,
+                      isMultiSelectMode = isSelectionMode,
+                      selectedRecordingIds = selectedRecordingIds.toMap(),
+                      selectableRecordingIdSet = selectableRecordingIdSet,
+                      onToggleRecordingMultiSelect = { recId ->
+                        if (selectableRecordingIdSet.contains(recId)) {
+                          selectedRecordingIds[recId] = !(selectedRecordingIds[recId] == true)
+                        }
+                      },
                       muezzinNotes = muezzinNotes,
                       recording404Counts = recording404Counts,
                       onToggleExpand = {
@@ -1231,10 +1420,53 @@ fun MuadhinPickerSheet(
               }
             }
           }
+          }
+
+          if (isSelectionMode) {
+            val knownSizes = remember(selectedRecordingPairs) {
+              selectedRecordingPairs.map { (_, rec) ->
+                rec.sizeBytes.takeIf { it > 0L } ?: -1L
+              }
+            }
+            DownloadSelectionBottomBar(
+              selectedCount = selectedRecordingPairs.size,
+              allSelectableCount = selectableRecordingPairs.size,
+              totalKnownSizes = knownSizes,
+              applyNavBarPadding = false,
+              onToggleSelectAll = {
+                val allSel = selectableRecordingPairs.isNotEmpty() && selectedRecordingPairs.size >= selectableRecordingPairs.size
+                if (allSel) {
+                  selectedRecordingIds.clear()
+                } else {
+                  selectableRecordingPairs.forEach { (_, rec) -> selectedRecordingIds[rec.id] = true }
+                }
+              },
+              onClearSelection = {
+                isSelectionMode = false
+                selectedRecordingIds.clear()
+              },
+              onConfirmDownload = {
+                val batch = selectedRecordingPairs.map { (grp, rec) ->
+                  UnifiedDownloadPayloadCodec.buildAdhanAudioItem(rec, grp.arabicName)
+                }
+                coordinator.submitBatch(batch)
+              },
+            )
+          }
         }
       }
     }
   }
+
+  UnifiedBatchCoordinatorDialogs(
+    coordinator = coordinator,
+    onOpenDownloadsManager = onOpenDownloadsManager?.let { openFn ->
+      {
+        onDismiss()
+        openFn()
+      }
+    },
+  )
 
   noteEditingRecording?.let { rec ->
     AlertDialog(
@@ -1975,6 +2207,11 @@ private fun MuezzinGroupCard(
   activeConfigIds: Set<String>,
   downloadedMap: Map<String, Boolean>,
   downloadProgressMap: Map<String, Float>,
+  unifiedAudioById: Map<String, com.example.data.downloads.UnifiedDownloadItem> = emptyMap(),
+  isMultiSelectMode: Boolean = false,
+  selectedRecordingIds: Map<String, Boolean> = emptyMap(),
+  selectableRecordingIdSet: Set<String> = emptySet(),
+  onToggleRecordingMultiSelect: (String) -> Unit = {},
   muezzinNotes: Map<String, String>,
   recording404Counts: Map<String, Int>,
   onToggleExpand: () -> Unit,
@@ -2073,6 +2310,10 @@ private fun MuezzinGroupCard(
             val isPlayingThis = activeRecordingId == rec.id
             val isDownloaded = downloadedMap[rec.id] == true
             val progress = downloadProgressMap[rec.id]
+            val isCustomEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX)
+            val unifiedItem = unifiedAudioById[rec.id]
+            val isRecSelectable = !isCustomEntry && selectableRecordingIdSet.contains(rec.id)
+            val isRecChecked = selectedRecordingIds[rec.id] == true
             RecordingRowItem(
               recording = rec,
               isPlayingThis = isPlayingThis,
@@ -2085,7 +2326,13 @@ private fun MuezzinGroupCard(
               isSelected = activeConfigIds.contains(rec.id),
               has404Warning = (recording404Counts[rec.id] ?: 0) == 1,
               personalNote = muezzinNotes[rec.id],
-              isCustomUserEntry = rec.id.startsWith(AdhanSoundRepository.CUSTOM_ADHAN_ID_PREFIX),
+              isCustomUserEntry = isCustomEntry,
+              unifiedStatus = unifiedItem?.status,
+              unifiedProgressPercent = unifiedItem?.progressPercent ?: 0,
+              isMultiSelectMode = isMultiSelectMode,
+              isMultiSelected = isRecChecked,
+              isMultiSelectable = isRecSelectable,
+              onToggleMultiSelect = { onToggleRecordingMultiSelect(rec.id) },
               onPlay = { onPlayRecording(rec) },
               onDownload = { onDownloadRecording(rec) },
               onDelete = { onDeleteRecording(rec) },
@@ -2115,6 +2362,12 @@ private fun RecordingRowItem(
   has404Warning: Boolean,
   personalNote: String?,
   isCustomUserEntry: Boolean = false,
+  unifiedStatus: UnifiedDownloadStatus? = null,
+  unifiedProgressPercent: Int = 0,
+  isMultiSelectMode: Boolean = false,
+  isMultiSelected: Boolean = false,
+  isMultiSelectable: Boolean = true,
+  onToggleMultiSelect: () -> Unit = {},
   onPlay: () -> Unit,
   onDownload: () -> Unit,
   onDelete: () -> Unit,
@@ -2124,14 +2377,16 @@ private fun RecordingRowItem(
 ) {
   Surface(
     shape = RoundedCornerShape(12.dp),
-    color = if (isSelected) {
+    color = if (isMultiSelectMode && isMultiSelected) {
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    } else if (isSelected) {
       MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     } else {
       MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
     },
     border = BorderStroke(
-      width = if (isSelected) 1.2.dp else 1.dp,
-      color = if (isSelected) {
+      width = if (isSelected || (isMultiSelectMode && isMultiSelected)) 1.2.dp else 1.dp,
+      color = if (isSelected || (isMultiSelectMode && isMultiSelected)) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
       } else {
         MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
@@ -2141,7 +2396,11 @@ private fun RecordingRowItem(
       .fillMaxWidth()
       .clip(RoundedCornerShape(12.dp))
       .combinedClickable(
-        onClick = {},
+        onClick = {
+          if (isMultiSelectMode && !isCustomUserEntry && isMultiSelectable) {
+            onToggleMultiSelect()
+          }
+        },
         onLongClick = onLongClickNote,
         onLongClickLabel = if (isCustomUserEntry) "تعديل بيانات الأذان" else "إضافة أو تعديل ملاحظة شخصية",
       )
@@ -2158,6 +2417,16 @@ private fun RecordingRowItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (isMultiSelectMode && !isCustomUserEntry) {
+          Checkbox(
+            checked = isMultiSelected,
+            onCheckedChange = { if (isMultiSelectable) onToggleMultiSelect() },
+            enabled = isMultiSelectable,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("muadhin_checkbox_${recording.id}"),
+          )
+        }
         Surface(
           shape = CircleShape,
           color = if (isPlayingThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -2220,7 +2489,19 @@ private fun RecordingRowItem(
             overflow = TextOverflow.Ellipsis,
           )
           val sizeLabel = formatBytesArabic(recording.sizeBytes)
-          if (sizeLabel != null) {
+          if (unifiedStatus != null && !unifiedStatus.isTerminal) {
+            Text(
+              text = "${unifiedStatus.labelAr} ($unifiedProgressPercent%)",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          } else if (unifiedStatus == UnifiedDownloadStatus.FAILED) {
+            Text(
+              text = "فشل التحميل",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          } else if (sizeLabel != null) {
             Text(
               text = if (isDownloaded) "محفوظ • $sizeLabel" else "الحجم: $sizeLabel",
               style = MaterialTheme.typography.labelSmall,

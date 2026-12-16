@@ -993,6 +993,7 @@ class PdfMushafRepository private constructor(
     targetOverride: StorageTarget? = null,
     isStillRunnable: () -> Boolean = { true },
     onProgress: (progressPercent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
+    httpClientOverride: OkHttpClient? = null,
   ) = withContext(Dispatchers.IO) {
     val mgr = storageManager
     val chosenTarget = targetOverride
@@ -1037,7 +1038,12 @@ class PdfMushafRepository private constructor(
       } else {
         val url = "$MUSHAF_BASE_URL${entry.file}"
         val estimatedFallback = (entry.sizeMB * 1024.0 * 1024.0).toLong()
-        val res = segmentedEngine.downloadToStaging(
+        val activeEngine = if (httpClientOverride != null) {
+          SegmentedDownloadEngine(httpClientOverride)
+        } else {
+          segmentedEngine
+        }
+        val res = activeEngine.downloadToStaging(
           url = url,
           stagingFile = stagingFile,
           expectedMinBytes = 1024L,
